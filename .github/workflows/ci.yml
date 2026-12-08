@@ -6,37 +6,21 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Build candidates, validate signed draft assets, or diagnose native tests
+        description: Build Apple Silicon candidates or validate signed draft assets
         type: choice
-        options: [build-candidate, verify-signed, native-diagnostics]
+        options: [build-candidate, verify-signed]
         default: build-candidate
-      validation_architecture:
-        description: Architecture for tests and ad hoc packages only; signed verification always covers all four hosts
-        type: choice
-        options: [all, arm64, x86_64]
-        default: all
-      diagnostic_platform:
-        description: Intel hosts for isolated native diagnostics only
-        type: choice
-        options: [both, intel15, intel26]
-        default: both
       release_tag:
         description: Draft release tag for signed validation
         type: string
       expected_commit:
-        description: Exact 40-character source commit for signed validation or native diagnostics
+        description: Exact 40-character source commit for signed validation
         type: string
       arm64_zip_sha256:
         description: Expected SHA-256 of the signed arm64_zip asset
         type: string
       arm64_dmg_sha256:
         description: Expected SHA-256 of the signed arm64_dmg asset
-        type: string
-      x86_64_zip_sha256:
-        description: Expected SHA-256 of the signed x86_64_zip asset
-        type: string
-      x86_64_dmg_sha256:
-        description: Expected SHA-256 of the signed x86_64_dmg asset
         type: string
 permissions:
   contents: read
@@ -46,19 +30,16 @@ concurrency:
 jobs:
   tests:
     # Keep the historical ARM context names required by main branch protection.
-    name: ${{ matrix.arch == 'arm64' && format('tests ({0})', matrix.os) || format('tests ({0}, {1}, {2})', matrix.os, matrix.major, matrix.arch) }}
+    name: tests (${{ matrix.os }})
     # Standard hosted runners are free on public repositories. Skip every
     # trigger, including manual dispatch, while the repository is private.
     if: ${{ github.event.repository.visibility == 'public' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'build-candidate') }}
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            inputs.validation_architecture == 'arm64' && '[{"os":"macos-15","major":"15","arch":"arm64"},{"os":"macos-26","major":"26","arch":"arm64"}]'
-            || inputs.validation_architecture == 'x86_64' && '[{"os":"macos-15-intel","major":"15","arch":"x86_64"},{"os":"macos-26-intel","major":"26","arch":"x86_64"}]'
-            || '[{"os":"macos-15","major":"15","arch":"arm64"},{"os":"macos-26","major":"26","arch":"arm64"},{"os":"macos-15-intel","major":"15","arch":"x86_64"},{"os":"macos-26-intel","major":"26","arch":"x86_64"}]'
-          ) }}
+        include:
+          - {os: macos-15, major: '15', arch: arm64}
+          - {os: macos-26, major: '26', arch: arm64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -103,17 +84,14 @@ jobs:
           if-no-files-found: warn
   package-smoke:
     # xcode-27 is the historical protected context for the macOS 26 ARM package.
-    name: ${{ matrix.arch == 'arm64' && (matrix.os == 'macos-26' && 'Package ARM64 / xcode-27' || 'Package ARM64 / macos-15') || format('Package {0} / {1}', matrix.arch, matrix.os) }}
+    name: ${{ matrix.os == 'macos-26' && 'Package ARM64 / xcode-27' || 'Package ARM64 / macos-15' }}
     if: ${{ github.event.repository.visibility == 'public' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'build-candidate') }}
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            inputs.validation_architecture == 'arm64' && '[{"os":"macos-15","major":"15","arch":"arm64"},{"os":"macos-26","major":"26","arch":"arm64"}]'
-            || inputs.validation_architecture == 'x86_64' && '[{"os":"macos-15-intel","major":"15","arch":"x86_64"},{"os":"macos-26-intel","major":"26","arch":"x86_64"}]'
-            || '[{"os":"macos-15","major":"15","arch":"arm64"},{"os":"macos-26","major":"26","arch":"arm64"},{"os":"macos-15-intel","major":"15","arch":"x86_64"},{"os":"macos-26-intel","major":"26","arch":"x86_64"}]'
-          ) }}
+        include:
+          - {os: macos-15, major: '15', arch: arm64}
+          - {os: macos-26, major: '26', arch: arm64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -167,28 +145,17 @@ jobs:
           path: reports/candidate/
           retention-days: 14
           if-no-files-found: error
-  native-diagnostics:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.visibility == 'public' && inputs.mode == 'native-diagnostics' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/native-diagnostics.yml
-    with:
-      source_commit: ${{ inputs.expected_commit }}
-      platform: ${{ inputs.diagnostic_platform }}
   fetch-signed:
     if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.visibility == 'public' && inputs.mode == 'verify-signed' }}
     permissions:
       contents: write
-    strategy:
-      matrix:
-        arch: [arm64, x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
       RELEASE_TAG: ${{ inputs.release_tag }}
-      ZIP_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_zip_sha256 || inputs.x86_64_zip_sha256 }}
-      DMG_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_dmg_sha256 || inputs.x86_64_dmg_sha256 }}
+      ZIP_SHA256: ${{ inputs.arm64_zip_sha256 }}
+      DMG_SHA256: ${{ inputs.arm64_dmg_sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -197,13 +164,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          python3 tools/verify-release-candidate.py --architecture '${{ matrix.arch }}'
+          python3 tools/verify-release-candidate.py --architecture 'arm64'
           --release-tag "$RELEASE_TAG" --commit "$EXPECTED_COMMIT"
           --zip-sha256 "$ZIP_SHA256" --dmg-sha256 "$DMG_SHA256"
           --assets "${ASSETS:-signed-assets}" --output reports/signed --phase fetch
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: draft-${{ matrix.arch }}
+          name: draft-arm64
           path: signed-assets/
           if-no-files-found: error
           retention-days: 1
@@ -212,35 +179,32 @@ jobs:
     permissions:
       contents: read
       attestations: read
-    strategy:
-      matrix:
-        arch: [arm64, x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
       RELEASE_TAG: ${{ inputs.release_tag }}
-      ZIP_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_zip_sha256 || inputs.x86_64_zip_sha256 }}
-      DMG_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_dmg_sha256 || inputs.x86_64_dmg_sha256 }}
+      ZIP_SHA256: ${{ inputs.arm64_zip_sha256 }}
+      DMG_SHA256: ${{ inputs.arm64_dmg_sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: draft-${{ matrix.arch }}
+          name: draft-arm64
           path: signed-assets
       - name: Verify the attested commit, trusted workflow and both final assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          python3 tools/verify-release-candidate.py --architecture '${{ matrix.arch }}'
+          python3 tools/verify-release-candidate.py --architecture 'arm64'
           --release-tag "$RELEASE_TAG" --commit "$EXPECTED_COMMIT"
           --zip-sha256 "$ZIP_SHA256" --dmg-sha256 "$DMG_SHA256"
           --assets "${ASSETS:-signed-assets}" --output reports/signed --phase provenance
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-${{ matrix.arch }}
+          name: verified-arm64
           path: signed-assets/
           if-no-files-found: error
           retention-days: 1
@@ -254,15 +218,13 @@ jobs:
         include:
           - {os: macos-15, major: '15', arch: arm64}
           - {os: macos-26, major: '26', arch: arm64}
-          - {os: macos-15-intel, major: '15', arch: x86_64}
-          - {os: macos-26-intel, major: '26', arch: x86_64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
       RELEASE_TAG: ${{ inputs.release_tag }}
-      ZIP_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_zip_sha256 || inputs.x86_64_zip_sha256 }}
-      DMG_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_dmg_sha256 || inputs.x86_64_dmg_sha256 }}
+      ZIP_SHA256: ${{ inputs.arm64_zip_sha256 }}
+      DMG_SHA256: ${{ inputs.arm64_dmg_sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -308,8 +270,8 @@ jobs:
         with:
           pattern: smoke-*
           path: receipts
-      - name: Require all four smoke receipts
-        run: test "$(find receipts -name summary.json -type f | wc -l)" -eq 4
+      - name: Require both Apple Silicon smoke receipts
+        run: test "$(find receipts -name summary.json -type f | wc -l)" -eq 2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-qualification-${{ inputs.expected_commit }}-${{ github.run_attempt }}

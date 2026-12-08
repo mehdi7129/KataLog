@@ -109,24 +109,27 @@ class ReleaseCandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hashes'):
             release.asset_hashes(archive, dmg, hashes[archive.name], hashes[dmg.name])
 
-    def test_versioned_policy_requires_intel_test_and_both_intel_packages(self):
+    def test_versioned_policy_requires_only_apple_silicon_checks(self):
         configuration = json.loads((ROOT / '.github/main-branch-protection.json').read_text())
         checks = configuration['required_status_checks']['checks']
-        required = {'tests (macos-26-intel, 26, x86_64)', 'Package x86_64 / macos-15-intel', 'Package x86_64 / macos-26-intel'}
-        self.assertTrue(required.issubset({check['context'] for check in checks if check['app_id'] == 15368}))
+        required = {'tests (macos-15)', 'tests (macos-26)', 'Package ARM64 / macos-15', 'Package ARM64 / xcode-27'}
+        self.assertEqual(required, {check['context'] for check in checks if check['app_id'] == 15368})
         workflows = (ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertNotIn('intel', workflows.lower())
+        self.assertNotIn('x86_64', workflows)
         smoke = workflows.split('  verify-signed:\n', 1)[1].split('  signed-qualification-receipts:\n', 1)[0]
         self.assertIn('permissions: {}', smoke)
         self.assertNotIn('GH_TOKEN', smoke)
         self.assertNotIn('secrets.', smoke)
         self.assertIn('needs: verify-signed-provenance', smoke)
 
-    def test_both_native_candidates_bind_exact_source_and_architecture(self):
+    def test_only_apple_silicon_candidate_binds_exact_source_and_architecture(self):
         self.assertTrue(self.validate()['runtimeInputsMatchCheckout'])
         self.info['KatalogArchitecture'] = self.manifest['architecture'] = 'x86_64'
         self.info['SUFeedURL'] = self.info['SUFeedURL'].replace('/stable/', '/stable-intel/')
         self.write()
-        self.assertEqual(self.validate('x86_64')['architecture'], 'x86_64')
+        with self.assertRaisesRegex(ValueError, 'Apple Silicon'):
+            self.validate('x86_64')
 
     def test_relabelled_old_build_wrong_feed_key_or_preview_cannot_pass(self):
         changes = dict(CFBundleIdentifier='com.mehdiguiard.katalog.preview06', CFBundleShortVersionString='0.8.8',

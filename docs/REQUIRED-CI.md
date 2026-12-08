@@ -8,13 +8,6 @@ avec mise à jour par rapport à `main` :
 - `tests (macos-26)`
 - `Package ARM64 / macos-15`
 - `Package ARM64 / xcode-27`
-- `tests (macos-26-intel, 26, x86_64)`
-- `Package x86_64 / macos-26-intel`
-- `Package x86_64 / macos-15-intel`
-
-La matrice conserve aussi les tests sur macOS 15 Intel. Le test de rendu de cet
-hôte reste à qualifier sur un Mac physique suite à l’assertion Metal observée
-sur le runner. Le test natif Intel 26 constitue le test Intel requis.
 
 Les checks sont liés à l’application GitHub Actions (`app_id: 15368`). Ils
 s’appliquent aussi à l’administrateur ; aucune exception de bypass n’est configurée.

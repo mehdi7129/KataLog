@@ -96,11 +96,12 @@ def validate_candidate_bundle(app, architecture, release_tag, root=ROOT):
     if release_tag != 'v' + version:
         raise ValueError('Release tag differs from the checked-out project version.')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    folder = 'stable-intel' if architecture == 'x86_64' else 'stable'
+    if architecture != 'arm64':
+        raise ValueError('Signed qualification requires Apple Silicon (arm64).')
     expected = dict(CFBundleIdentifier='com.mehdiguiard.katalog', CFBundleShortVersionString=version,
                     CFBundleVersion=build, KatalogArchitecture=architecture, KatalogUpdateChannel='stable',
                     KatalogUpdatesEnabled=True,
-                    SUFeedURL='https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/' + folder + '/appcast.xml',
+                    SUFeedURL='https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/' + 'stable/appcast.xml',
                     SUPublicEDKey=(root / 'updates/stable/public-key.txt').read_text().strip())
     for name, value in expected.items():
         if type(info.get(name)) is not type(value) or info.get(name) != value:
@@ -217,7 +218,7 @@ def validate_zip_layout(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--architecture', choices=('arm64', 'x86_64'), required=True)
+    parser.add_argument('--architecture', choices=('arm64',), required=True)
     parser.add_argument('--release-tag', required=True)
     parser.add_argument('--commit', required=True)
     parser.add_argument('--source-root', type=Path, default=ROOT,

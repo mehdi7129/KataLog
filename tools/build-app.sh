@@ -9,7 +9,7 @@ if [[ "${KATALOG_BUILD_LOCK_SCRIPT:-}" != "$project_dir/tools/build-app.sh" ]]; 
     exec python3 "$project_dir/tools/build-lock.py" "$project_dir/tools/build-app.sh" "$@"
 fi
 target_arch="${KATALOG_ARCH:-$(/usr/bin/uname -m)}"
-case "$target_arch" in arm64|x86_64) ;; *) printf 'KATALOG_ARCH doit valoir arm64 ou x86_64.\n' >&2; exit 1 ;; esac
+case "$target_arch" in arm64) ;; *) printf 'KataLog est distribué uniquement sur Apple Silicon (arm64).\n' >&2; exit 1 ;; esac
 if [[ "$(/usr/bin/uname -s)" != Darwin || "$(/usr/bin/uname -m)" != "$target_arch" || "$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true)" == 1 ]]; then
     printf 'L’app doit être construite sur un Mac natif %s, sans Rosetta.\n' "$target_arch" >&2
     exit 1
@@ -20,8 +20,8 @@ build_dir="${KATALOG_BUILD_DIR:-/private/tmp/katalog-swift-build-$target_arch}"
 configuration="${KATALOG_CONFIGURATION:-release}"
 sign_identity="${KATALOG_SIGN_IDENTITY:--}"
 output_dir="${KATALOG_DIST_DIR:-$project_dir/dist}"
-version="${KATALOG_VERSION:-0.9.0}"
-build_number="${KATALOG_BUILD_NUMBER:-28}"
+version="${KATALOG_VERSION:-0.9.1}"
+build_number="${KATALOG_BUILD_NUMBER:-29}"
 update_channel="${KATALOG_UPDATE_CHANNEL:-disabled}"
 update_feed_url="${KATALOG_UPDATE_FEED_URL:-}"
 update_public_key="${KATALOG_UPDATE_PUBLIC_KEY:-}"

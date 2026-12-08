@@ -53,16 +53,19 @@ class NativeArchitectureTests(unittest.TestCase):
                     env = dict(os.environ, KATALOG_ARCH=architecture, KATALOG_BUILD_LOCK_SCRIPT=str(script))
                     result = subprocess.run(['/bin/bash', str(script)], env=env, capture_output=True, text=True)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('KATALOG_ARCH' if architecture != foreign else 'Mac natif', result.stderr)
+                    if name == 'build-app.sh' and architecture != 'arm64':
+                        self.assertIn('Apple Silicon', result.stderr)
+                    else:
+                        self.assertIn('KATALOG_ARCH' if architecture != foreign else 'Mac natif', result.stderr)
 
-    def test_intel_metadata_and_archive_name_flow_through_real_packaging_shell(self):
+    def test_production_packaging_rejects_even_native_intel_hosts(self):
         fixture = BuildFixture(self)
         project = fixture.project('Intel')
-        app, _ = fixture.finish(fixture.start(project, KATALOG_ARCH='x86_64', KATALOG_FIXTURE_HOST_ARCH='x86_64'))
-        info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-        self.assertEqual(info['KatalogArchitecture'], 'x86_64')
-        self.assertEqual(json.loads((app / recipe.HELPER_MANIFEST).read_text())['architecture'], 'x86_64')
-        self.assertTrue((fixture.shared / ('dist/KataLog-' + info['CFBundleShortVersionString'] + '-macOS-x86_64.zip')).is_file())
+        process = fixture.start(project, KATALOG_ARCH='x86_64', KATALOG_FIXTURE_HOST_ARCH='x86_64')
+        _, stderr = process.communicate(timeout=30)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn('Apple Silicon', stderr)
+        self.assertFalse((fixture.signals / 'Intel-swift').exists())
 
     def test_wrong_helper_binary_is_rejected_before_swift_compilation(self):
         fixture = BuildFixture(self)

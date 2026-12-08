@@ -15,14 +15,13 @@ export KATALOG_ENGINE_BUILD_DIR="$smoke_root/engine"
 export KATALOG_BUILD_DIR="$smoke_root/swift"
 export KATALOG_DIST_DIR="$smoke_root/dist"
 export KATALOG_SIGN_IDENTITY='-'
-export KATALOG_VERSION='0.9.0'
-export KATALOG_BUILD_NUMBER='28'
+export KATALOG_VERSION='0.9.1'
+export KATALOG_BUILD_NUMBER='29'
 export KATALOG_UPDATE_CHANNEL="${KATALOG_SMOKE_UPDATE_CHANNEL:-disabled}"
 export KATALOG_UPDATE_FEED_URL=''
 export KATALOG_UPDATE_PUBLIC_KEY=''
 if [[ "$KATALOG_UPDATE_CHANNEL" == stable ]]; then
     feed_folder='stable'
-    if [[ "$KATALOG_ARCH" == x86_64 ]]; then feed_folder='stable-intel'; fi
     export KATALOG_UPDATE_FEED_URL="https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/$feed_folder/appcast.xml"
     export KATALOG_UPDATE_PUBLIC_KEY="$(cat "$project_dir/updates/stable/public-key.txt")"
 fi

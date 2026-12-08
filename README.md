@@ -8,7 +8,7 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**macOS 15 ou ultérieur · Apple Silicon et Intel · GPL-3.0-only**
+**macOS 15 ou ultérieur · Apple Silicon · GPL-3.0-only**
 
 [**Télécharger KataLog**](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
@@ -22,13 +22,11 @@ le DMG correspondant sur la [page de release](https://github.com/mehdi7129/KataL
 | Votre Mac | Fichier à télécharger |
 | --- | --- |
 | Puce Apple M1, M2, M3, M4… | `KataLog-VERSION-macOS-arm64.dmg` |
-| Processeur Intel | `KataLog-VERSION-macOS-x86_64.dmg` |
 
 Ouvrez le DMG, glissez **KataLog.app** dans **Applications**, éjectez le disque,
 puis lancez l’app. Les distributions stables sont signées Developer ID et
 notarisées par Apple. Le moteur Python est embarqué : aucun outil de développement
-ni installation de Python n’est nécessaire. Chaque version fonctionne nativement
-sur son architecture.
+ni installation de Python n’est nécessaire. Cette version fonctionne nativement sur Apple Silicon.
 
 La première ouverture crée une bibliothèque vide. Remplacer l’app lors d’une mise
 à jour conserve les analyses, clients, notes, favoris et réglages existants.
