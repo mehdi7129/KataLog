@@ -1,12 +1,9 @@
 # Documentation de KataLog
 
 Télécharger la [dernière version stable](https://github.com/mehdi7129/KataLog/releases/latest).
-La version **0.9.0 (build 28)** ajoute la collecte USB direct, la préparation de
-logs de plusieurs appareils pendant une collecte et les distributions Mac Intel.
-Elle requiert **macOS 15+** : choisir **arm64** pour Apple Silicon ou **x86_64**
-pour Intel. Chaque app contient son moteur Python et utilise le flux de mise
-à jour de son architecture ; Rosetta n’est pas nécessaire. La [recette 0.9.0](RELEASE-0.9.0.md) conserve
-les résultats natifs et leurs limites.
+La version **0.9.1 (build 29)** requiert un Mac **Apple Silicon** sous **macOS 15**
+ou ultérieur. Elle contient son moteur Python et utilise le flux de mise à jour
+stable ARM. Les détails par version figurent dans le [changelog](../CHANGELOG.md).
 Pour installer l’app, commencer par le [README du projet](../README.md#installer).
 
 ## Trouver le bon document
@@ -14,8 +11,8 @@ Pour installer l’app, commencer par le [README du projet](../README.md#install
 | Besoin | Documentation |
 | --- | --- |
 | Importer, explorer, exporter ou collecter des logs | [Guide utilisateur](#guide-utilisateur) |
-| Installer une mise à jour et comprendre les migrations | [Mises à jour](UPDATING.md), [flux stables ARM et Intel](../updates/README.md) |
-| Comprendre la version stable et ses contrôles | [Release 0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0), [recette et limites](RELEASE-0.9.0.md), [changelog](../CHANGELOG.md) |
+| Installer une mise à jour et comprendre les migrations | [Mises à jour](UPDATING.md), [flux stable](../updates/README.md) |
+| Comprendre la version stable et ses contrôles | [Dernière release](https://github.com/mehdi7129/KataLog/releases/latest), [procédure de qualification](RELEASING.md), [changelog](../CHANGELOG.md) |
 | Classer les logs par client et gérer le nettoyage | [Clients et interface](CLIENTS-BENTO.md) |
 | Identifier les drones | [Numérotation et identité](STOCK-IDENTITY.md) |
 | Comprendre la collecte et ses limites | [Collecte GCS](GCS-COLLECTION.md), [USB direct](USB-COLLECTION.md) |

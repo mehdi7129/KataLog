@@ -16,12 +16,8 @@ un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et ra
 
 ## Installer
 
-Dans ** → À propos de ce Mac**, repérez la puce ou le processeur, puis choisissez
-le DMG correspondant sur la [page de release](https://github.com/mehdi7129/KataLog/releases/latest).
-
-| Votre Mac | Fichier à télécharger |
-| --- | --- |
-| Puce Apple M1, M2, M3, M4… | `KataLog-VERSION-macOS-arm64.dmg` |
+Téléchargez `KataLog-VERSION-macOS-arm64.dmg` depuis la
+[dernière release](https://github.com/mehdi7129/KataLog/releases/latest).
 
 Ouvrez le DMG, glissez **KataLog.app** dans **Applications**, éjectez le disque,
 puis lancez l’app. Les distributions stables sont signées Developer ID et

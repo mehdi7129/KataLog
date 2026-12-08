@@ -17,6 +17,16 @@ release une première fois par DMG : leurs builds n’activent pas le flux publi
 Ensuite les mises à jour se font depuis l’app. KataLog Preview reste une app de
 review indépendante.
 
+## Passage à 0.9.1
+
+La version **0.9.1 (build 29)** requiert un Mac Apple Silicon sous macOS 15 ou
+ultérieur. Sur Apple Silicon, installez-la depuis le flux stable ou téléchargez
+le DMG `arm64`. La 0.9.0 est la dernière version pour Intel.
+
+Les imports collectés vérifient le SHA avant l’écriture en bibliothèque. Une
+sauvegarde complète conserve les copies vérifiées GCS et USB qui attendent
+l’analyse. Après restauration, la reprise des collectes reste explicite.
+
 ## Passage à 0.9.0
 
 La version **0.9.0 (build 28)** ajoute la collecte USB MAVLink et les packages
@@ -237,7 +247,7 @@ dans Applications ne met pas à jour KataLog. Son flux de mise à jour est désa
 Sparkle **2.10.0** est épinglé dans SwiftPM et XcodeGen. Le pipeline embarque le
 framework, son updater et ses services XPC, puis signe les composants imbriqués
 avant l’app. Cette version de Sparkle prend en charge macOS 27 ; le minimum de
-KataLog reste **macOS 15**, sur **Apple Silicon et Intel**.
+KataLog reste **macOS 15** sur **Apple Silicon**.
 
 Les builds sont configurés avec le canal **disabled** par défaut : aucun flux ni
 clé ne sont embarqués et aucune recherche distante n’est démarrée. Le service
@@ -270,9 +280,10 @@ Les deux canaux utilisent des comptes de signature distincts :
 Un flux stable contient des versions sans tag de canal. Le flux de staging
 utilise le tag `staging`, accepté uniquement par les builds de staging. Des URLs
 séparées sont nécessaires pour les deux canaux. Le flux stable KataLog est servi
-par [GitHub Raw pour ARM](https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/stable/appcast.xml)
-et [un flux Intel distinct](https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/stable-intel/appcast.xml). Un éventuel flux
-de staging doit être créé et vérifié séparément avant activation.
+par [GitHub Raw pour ARM](https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/stable/appcast.xml).
+Le [flux Intel historique](https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/stable-intel/appcast.xml)
+reste sur la version 0.9.0. Un éventuel flux de staging doit être créé et vérifié
+séparément avant activation.
 
 Configurer un build de staging :
 
@@ -285,9 +296,7 @@ bash tools/build-app.sh
 ```
 
 `updates.example.org` est un exemple, pas un serveur KataLog. Fournissez un vrai
-endpoint et une clé validée avant de construire un build activé. Pour Intel,
-utiliser `/updates/staging-intel/appcast.xml`, construire nativement sur Intel
-et désigner l’archive `x86_64` avec `--architecture x86_64`.
+endpoint et une clé validée avant de construire un build activé.
 
 Pour relire un brouillon, une archive ZIP existante suffit :
 
@@ -343,7 +352,7 @@ Avant activation publique, qualifier un cycle staging complet : proposition de
 version, refus d’une mauvaise signature de feed et d’archive, téléchargement
 interrompu, refus d’un downgrade, attente pendant une collecte, installation et
 relancement avec bibliothèque et dossier de collecte conservés. Répéter le
-cycle sur les runners natifs macOS 15 et 26, Apple Silicon et Intel. Les tests
+cycle sur les runners natifs Apple Silicon sous macOS 15 et 26. Les tests
 unitaires et les signatures locales
 constituent des preuves logicielles ; ils ne remplacent pas cette recette
 d’installation.
