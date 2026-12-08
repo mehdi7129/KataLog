@@ -134,20 +134,22 @@ SHA exact, cache, mauvais UID, appareil armé, SIGTERM et libération du port.
 architecture. Le résultat `inspection-passed` n’est pas une qualification native.
 Les workflows conservent la preuve de l’exécution native finale séparément.
 
-La qualification `verify-signed` contrôle les deux assets finaux par
-architecture. Le job de récupération utilise un accès limité à la lecture
-de la draft par le mécanisme GitHub qui exige `contents: write`. Le job suivant
-vérifie l’attestation de chaque SHA et impose le dépôt, le workflow
-`.github/workflows/ci.yml` et le commit source. Les deux jobs de smoke natif
-s’exécutent avec `permissions: {}` et un environnement enfant reconstruit.
-Un autre job rassemble les deux reçus. La vérification Developer ID impose le
-Team ID observé sur les bundles précédents et les identifiants de l’app et du moteur.
+Le workflow de build sur `main` atteste le ZIP ad hoc et le manifeste de contenu
+Apple Silicon. Récupérer l’archive et le fichier `KataLog-build-content.json` du
+job de packaging macOS 15 au même commit. Contrôler leur attestation avant la
+signature locale. Garder la clé Developer ID et le profil Apple dans le Trousseau.
 
-Le build ad hoc et la signature locale existants ne produisent pas d’attestation
-pour les ZIP et DMG après signature et stapling. Un producteur de confiance doit
-lier ces octets finaux au build du commit dans le workflow attendu. Une attestation
-générée après simple téléchargement d’assets soumis par l’opérateur ne prouve pas
-cette filiation. La qualification refuse une candidate dépourvue de cette preuve.
+Ajouter le manifeste original au draft avec les ZIP et DMG finaux. La qualification
+`verify-signed` vérifie son attestation depuis le commit exact de `main` et lie
+son empreinte aux deux archives sélectionnées. Elle compare les deux bundles au
+manifeste avant exécution. Seules les métadonnées de signature Apple, les tickets
+et la réservation non exécutable de signature Mach-O sont normalisés.
+
+Le téléchargement du draft est isolé dans un job dédié. Les tests exécutent les
+binaires sur macOS 15 et 26 Apple Silicon avec `permissions: {}`. Après réussite
+des deux smokes, un job sans exécution des binaires atteste les ZIP et DMG finaux
+avec le prédicat de promotion `signed-distribution/v1`. Il conserve le lien avec
+l’attestation du build et les deux reçus natifs.
 
 Copier également l’app depuis le DMG, éjecter celui-ci et tester l’interface avec
 une bibliothèque synthétique isolée. Vérifier collecte, ajout de plusieurs appareils,
@@ -158,7 +160,8 @@ comme fixture. Un essai CI sur pseudo-terminal couvre le protocole USB simulé.
 
 Committer les sources et docs qualifiées. Créer un tag annoté correspondant à cet
 arbre exact ; une fusion peut changer le SHA du commit, mais pas son arbre qualifié.
-Publier les deux DMG, les deux ZIP, les sources correspondantes et `SHA256SUMS`.
+Publier le DMG arm64, le ZIP arm64, le manifeste de build, les sources
+correspondantes et `SHA256SUMS`.
 Calculer les hashes après tous les staplings. Vérifier les téléchargements publics,
 leurs signatures et la concordance des sources avec le tag. Ne remplacer aucun asset.
 

@@ -37,6 +37,7 @@ export_dir="${KATALOG_SMOKE_EXPORT_DIR:-$project_dir/reports/candidate}"
 mkdir -p "$export_dir"
 cp "$KATALOG_DIST_DIR/KataLog-$KATALOG_VERSION-macOS-$KATALOG_ARCH.zip" "$export_dir/"
 cp "$smoke_root/usb-bundle-proof.json" "$export_dir/usb-bundle.json"
+python3 tools/bundle_provenance.py "$app_path" "$export_dir/KataLog-build-content.json"
 python3 - "$report_path" "$platform_version" "$export_dir" <<'PY'
 import hashlib, json, os, pathlib, subprocess, sys
 path = pathlib.Path(sys.argv[1])

@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import shutil
 import os
 import subprocess
 import sys
@@ -83,31 +84,59 @@ class ReleaseCandidateTests(unittest.TestCase):
     def validate(self, arch='arm64', tag='v0.9.0'):
         return release.validate_candidate_bundle(self.app, arch, tag, self.root)
 
-    def test_provenance_requires_both_exact_assets_and_reviewed_signer(self):
+    def test_provenance_requires_exact_assets_and_reviewed_build_attestation(self):
         archive = self.root / 'candidate.zip'
         dmg = self.root / 'candidate.dmg'
+        manifest = self.root / release.BUILD_CONTENT
         archive.write_bytes(b'zip fixture')
         dmg.write_bytes(b'dmg fixture')
+        manifest.write_text('{}')
         hashes = release.asset_hashes(archive, dmg, release.sha256(archive), release.sha256(dmg))
         commit = 'a' * 40
         with self.assertRaisesRegex(ValueError, 'Missing'):
-            release.verify_provenance(archive, dmg, hashes, commit)
-        for asset in (archive, dmg):
-            release.attestation_bundle(asset).write_bytes(b'synthetic verifier input')
+            release.verify_provenance(manifest, hashes, commit)
+        release.attestation_bundle(manifest).write_bytes(b'synthetic verifier input')
         with patch.object(release, 'run') as command:
-            receipt = release.verify_provenance(archive, dmg, hashes, commit)
-        self.assertEqual(receipt, {'commit': commit, 'workflow': release.SIGNER_WORKFLOW, 'sha256': hashes})
-        for call, asset in zip(command.call_args_list, (archive, dmg), strict=True):
-            self.assertEqual(call.args[0], ['gh', 'attestation', 'verify', asset, '--repo', release.REPOSITORY,
-                                           '--signer-workflow', release.SIGNER_WORKFLOW, '--signer-digest', commit,
-                                           '--source-digest', commit, '--deny-self-hosted-runners',
-                                           '--bundle', release.attestation_bundle(asset)])
+            receipt = release.verify_provenance(manifest, hashes, commit)
+        self.assertEqual(receipt, {'commit': commit, 'workflow': release.SIGNER_WORKFLOW, 'sha256': hashes,
+                                   'attestedBuildContentSHA256': release.sha256(manifest)})
+        command.assert_called_once_with(['gh', 'attestation', 'verify', manifest, '--repo', release.REPOSITORY,
+            '--signer-workflow', release.SIGNER_WORKFLOW, '--signer-digest', commit,
+            '--source-digest', commit, '--source-ref', 'refs/heads/main',
+            '--deny-self-hosted-runners', '--bundle', release.attestation_bundle(manifest)])
         with patch.object(release, 'run', side_effect=subprocess.CalledProcessError(1, 'fixture')):
             with self.assertRaises(subprocess.CalledProcessError):
-                release.verify_provenance(archive, dmg, hashes, commit)
+                release.verify_provenance(manifest, hashes, commit)
         dmg.write_bytes(b'wrong asset')
         with self.assertRaisesRegex(ValueError, 'hashes'):
             release.asset_hashes(archive, dmg, hashes[archive.name], hashes[dmg.name])
+
+    def test_build_content_accepts_apple_receipts_but_rejects_replaced_native_code(self):
+        from bundle_provenance import bundle_content
+        source = self.root / 'fixture.c'
+        executable = self.app / 'Contents/MacOS/KataLog'
+        executable.parent.mkdir()
+
+        def build(value):
+            source.write_text(f'int main(void) {{ return {value}; }}')
+            subprocess.run(['/usr/bin/clang', source, '-o', executable], check=True)
+
+        build(0)
+        manifest = self.root / 'manifest.json'
+        manifest.write_text(json.dumps(bundle_content(self.app)))
+        resigned = self.root / 'resigned-fixture'
+        shutil.copy2(executable, resigned)
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', 'example.fixture.resigned', resigned],
+                       check=True, capture_output=True)
+        resigned.replace(executable)
+        (self.app / 'Contents/CodeResources').write_bytes(b'ticket fixture')
+        signatures = self.app / 'Contents/_CodeSignature'
+        signatures.mkdir()
+        (signatures / 'CodeResources').write_bytes(b'seal fixture')
+        release.verify_bundle_content(self.app, manifest)
+        build(7)
+        with self.assertRaisesRegex(ValueError, 'Contents/MacOS/KataLog'):
+            release.verify_bundle_content(self.app, manifest)
 
     def test_versioned_policy_requires_only_apple_silicon_checks(self):
         configuration = json.loads((ROOT / '.github/main-branch-protection.json').read_text())

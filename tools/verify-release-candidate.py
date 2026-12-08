@@ -4,6 +4,7 @@
 The execution harness takes locally staged assets and a verified provenance receipt.
 """
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -20,11 +21,13 @@ import tempfile
 import time
 import zipfile
 
+from bundle_provenance import verify_bundle_content
 from dmg_mount import readonly_mount
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'mehdi7129/KataLog'
 SIGNER_WORKFLOW = REPOSITORY + '/.github/workflows/ci.yml'
+BUILD_CONTENT = 'KataLog-build-content.json'
 
 
 def asset_hashes(archive, dmg, zip_hash, dmg_hash):
@@ -45,17 +48,17 @@ def fetch_attestations(assets, hashes):
         downloaded.rename(attestation_bundle(asset))
 
 
-def verify_provenance(archive, dmg, hashes, commit):
-    for asset in (archive, dmg):
-        bundle = attestation_bundle(asset)
-        if not bundle.is_file() or bundle.stat().st_size > 16 * 1024 * 1024:
-            raise ValueError('Missing or oversized cryptographic provenance bundle.')
-        # The default GitHub CLI trust roots apply. There is no trust-root
-        # input from the downloaded artifacts.
-        run(['gh', 'attestation', 'verify', asset, '--repo', REPOSITORY,
-             '--signer-workflow', SIGNER_WORKFLOW, '--signer-digest', commit,
-             '--source-digest', commit, '--deny-self-hosted-runners', '--bundle', bundle])
-    return {'commit': commit, 'workflow': SIGNER_WORKFLOW, 'sha256': hashes}
+def verify_provenance(manifest, hashes, commit):
+    bundle = attestation_bundle(manifest)
+    if (not manifest.is_file() or manifest.stat().st_size > 4 * 1024 * 1024
+            or not bundle.is_file() or bundle.stat().st_size > 16 * 1024 * 1024):
+        raise ValueError('Missing or oversized cryptographic build provenance.')
+    run(['gh', 'attestation', 'verify', manifest, '--repo', REPOSITORY,
+         '--signer-workflow', SIGNER_WORKFLOW, '--signer-digest', commit,
+         '--source-digest', commit, '--source-ref', 'refs/heads/main',
+         '--deny-self-hosted-runners', '--bundle', bundle])
+    return {'commit': commit, 'workflow': SIGNER_WORKFLOW, 'sha256': hashes,
+            'attestedBuildContentSHA256': sha256(manifest)}
 
 
 def run(arguments, **kwargs):
@@ -147,7 +150,7 @@ def app_launch_smoke(app, output, timeout=30, ready_observation=2):
                     database = library / 'library.sqlite'
                     if database.is_file():
                         try:
-                            with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.1) as connection:
+                            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.1)) as connection:
                                 healthy = connection.execute('PRAGMA quick_check').fetchone() == ('ok',)
                                 initialized = connection.execute('SELECT count(*) FROM sqlite_master WHERE type = "table"').fetchone()[0] > 0
                             if healthy and initialized:
@@ -237,6 +240,7 @@ def main():
     assets = args.assets.resolve()
     archive, dmg = assets / (prefix + '.zip'), assets / (prefix + '.dmg')
     proof_path = assets / 'provenance.json'
+    manifest = assets / BUILD_CONTENT
     if args.phase == 'fetch':
         metadata = json.loads(subprocess.check_output([
             'gh', 'release', 'view', args.release_tag, '--repo', REPOSITORY,
@@ -245,17 +249,17 @@ def main():
             raise SystemExit('Expected an unpublished draft release targeting the exact candidate commit.')
         assets.mkdir(parents=True, exist_ok=True)
         run(['gh', 'release', 'download', args.release_tag, '--repo', REPOSITORY, '--dir', assets,
-             '--pattern', archive.name, '--pattern', dmg.name])
+             '--pattern', archive.name, '--pattern', dmg.name, '--pattern', BUILD_CONTENT])
         asset_hashes(archive, dmg, args.zip_sha256, args.dmg_sha256)
         return
     hashes = asset_hashes(archive, dmg, args.zip_sha256, args.dmg_sha256)
     if args.phase == 'provenance':
-        fetch_attestations((archive, dmg), hashes)
-        proof = verify_provenance(archive, dmg, hashes, args.commit)
+        fetch_attestations((manifest,), {manifest.name: sha256(manifest)})
+        proof = verify_provenance(manifest, hashes, args.commit)
         with proof_path.open('x') as stream:
             json.dump(proof, stream)
         return
-    proof = verify_provenance(archive, dmg, hashes, args.commit)
+    proof = verify_provenance(manifest, hashes, args.commit)
     if proof != json.loads(proof_path.read_text()):
         raise SystemExit('Verified provenance receipt is missing or does not bind these assets.')
     source_root = args.source_root.resolve()
@@ -277,6 +281,7 @@ def main():
         if bundle_files(app) != bundle_files(extracted / 'KataLog.app'):
             raise SystemExit('ZIP and DMG contain different app bundle bytes or symlinks.')
         source_proof = validate_candidate_bundle(app, args.architecture, args.release_tag, source_root)
+        verify_bundle_content(app, manifest)
         run([sys.executable, ROOT / 'tools/verify-distribution.py', '--app', app, '--dmg', dmg,
              '--require-notarized', '--report', output / 'distribution.json'])
         run([sys.executable, ROOT / 'tools/verify-usb-runtime.py', '--app', app, '--report', output / 'usb-runtime.json',
