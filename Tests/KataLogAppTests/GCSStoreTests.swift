@@ -581,7 +581,7 @@ else:
     }
 
     func testCanAddAnotherDroneWhileDownloadingWithoutDuplicateSources() async throws {
-        let (store, root) = try fixture(mode: "manual")
+        let (store, root) = try fixture(mode: "phases-gated")
         addTeardownBlock { @MainActor in
             try await store.finishTermination()
             try? FileManager.default.removeItem(at: root)
@@ -590,12 +590,18 @@ else:
         let alpha = try await library.clients.create(name: "Alpha")
         let beta = try await library.clients.create(name: "Bêta")
         store.attach(library: library)
+        // Attachment reloads client profiles and reconciles persisted jobs.
+        // Wait for that gate before performing actions the UI would disable.
+        try await waitUntil { library.clients.hasLoaded && !library.clients.isLoading && store.canCollectAll }
+        XCTAssertNil(library.clients.errorMessage)
         store.chooseCollectionClient(alpha.id)
-        try await waitUntil { store.canCollectAll }
+        XCTAssertEqual(store.collectionClientID, alpha.id)
         await store.selectDrone(first)
         try await waitUntil { !store.isInventoryBusy && store.files.count == 2 }
         let path = try XCTUnwrap(store.files.first?.id)
-        store.selectedFileIDs = [path]; store.enqueueSelected()
+        store.selectedFileIDs = [path]
+        XCTAssertTrue(store.canEnqueueSelected, store.errorMessage ?? "The first selection must be ready to queue.")
+        store.enqueueSelected()
         try await waitUntil { store.activeTransferCount == 1 }
         let firstID = try XCTUnwrap(store.queue.first?.id)
         let batch = try XCTUnwrap(store.queue.first?.batchID)
@@ -617,10 +623,15 @@ else:
         XCTAssertEqual(Set(store.queue.map(\.remotePath)), [path])
         XCTAssertEqual(Set(store.queue.compactMap(\.batchID)), [batch])
         XCTAssertEqual(store.queue.first?.id, firstID)
-        try Data().write(to: root.appendingPathComponent("release-downloads"))
+        for uuid in [first, second] {
+            for phase in ["drone", "http", "complete"] {
+                try Data().write(to: root.appendingPathComponent("\(phase)-\(uuid)"))
+            }
+        }
         try await waitUntil { !store.isBusy && store.queue.allSatisfy(\.isSuccessful) }
         try await store.waitForPersistence()
         let restored = GCSStore(storageDirectory: root)
+        XCTAssertEqual(restored.collectionClientID, beta.id)
         XCTAssertEqual(Set(restored.queue.map(\.droneUUID)), [first, second])
         XCTAssertTrue(restored.queue.allSatisfy { $0.destination == store.downloadDirectory.path })
         XCTAssertEqual(restored.queue.first(where: { $0.droneUUID == first })?.clientID, alpha.id)
