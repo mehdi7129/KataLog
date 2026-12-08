@@ -142,8 +142,11 @@ signature locale. Garder la clé Developer ID et le profil Apple dans le Trousse
 Ajouter le manifeste original au draft avec les ZIP et DMG finaux. La qualification
 `verify-signed` vérifie son attestation depuis le commit exact de `main` et lie
 son empreinte aux deux archives sélectionnées. Elle compare les deux bundles au
-manifeste avant exécution. Seules les métadonnées de signature Apple, les tickets
-et la réservation non exécutable de signature Mach-O sont normalisés.
+manifeste avant exécution. Le calcul conserve les octets Mach-O jusqu’au début
+de la signature embarquée et exclut son enveloppe, sa réservation en mémoire
+dans `__LINKEDIT` et les tickets Apple. Il vérifie les bornes, le segment en
+lecture seule et la disposition de chaque tranche universelle. Le résultat ne
+dépend pas de la manière dont la version locale de `codesign` retire la signature.
 
 Le téléchargement du draft est isolé dans un job dédié. Les tests exécutent les
 binaires sur macOS 15 et 26 Apple Silicon avec `permissions: {}`. Après réussite

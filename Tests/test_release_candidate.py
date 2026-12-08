@@ -133,10 +133,17 @@ class ReleaseCandidateTests(unittest.TestCase):
         signatures = self.app / 'Contents/_CodeSignature'
         signatures.mkdir()
         (signatures / 'CodeResources').write_bytes(b'seal fixture')
-        release.verify_bundle_content(self.app, manifest)
+        # macOS versions disagree on which __LINKEDIT alignment bytes their
+        # codesign removes. Manifest comparison cannot invoke that transform.
+        with patch('subprocess.run', side_effect=AssertionError('External signature stripping')):
+            release.verify_bundle_content(self.app, manifest)
         build(7)
         with self.assertRaisesRegex(ValueError, 'Contents/MacOS/KataLog'):
             release.verify_bundle_content(self.app, manifest)
+        with executable.open('ab') as stream:
+            stream.write(b'unexpected bytes after embedded signature')
+        with self.assertRaisesRegex(ValueError, '__LINKEDIT'):
+            bundle_content(self.app)
 
     def test_versioned_policy_requires_only_apple_silicon_checks(self):
         configuration = json.loads((ROOT / '.github/main-branch-protection.json').read_text())
