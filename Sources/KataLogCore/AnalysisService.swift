@@ -20,14 +20,14 @@ public enum AnalysisService {
         return snapshot
     }
 
-    public static func scan(folder: URL, database: URL, output: URL, progress: URL, engine: URL, archiveDestination: URL? = nil, clientID: String? = nil, additionalOutputs: [URL] = []) async throws -> FleetSnapshot {
+    public static func scan(folder: URL, database: URL, output: URL, progress: URL, engine: URL, archiveDestination: URL? = nil, clientID: String? = nil, additionalOutputs: [URL] = [], expectedLogID: String? = nil) async throws -> FleetSnapshot {
         try await scan(folder: folder, database: database, output: output, progress: progress, engine: engine,
-                       archiveDestination: archiveDestination, clientID: clientID, additionalOutputs: additionalOutputs, runtimeConfiguration: .current)
+                       archiveDestination: archiveDestination, clientID: clientID, additionalOutputs: additionalOutputs, expectedLogID: expectedLogID, runtimeConfiguration: .current)
     }
 
-    public static func scanPaged(folder: URL, database: URL, output: URL, progress: URL, engine: URL, archiveDestination: URL? = nil, clientID: String? = nil) async throws -> FleetSnapshot {
+    public static func scanPaged(folder: URL, database: URL, output: URL, progress: URL, engine: URL, archiveDestination: URL? = nil, clientID: String? = nil, expectedLogID: String? = nil) async throws -> FleetSnapshot {
         try await scan(folder: folder, database: database, output: output, progress: progress, engine: engine,
-                       skipSnapshot: true, archiveDestination: archiveDestination, clientID: clientID, runtimeConfiguration: .current)
+                       skipSnapshot: true, archiveDestination: archiveDestination, clientID: clientID, expectedLogID: expectedLogID, runtimeConfiguration: .current)
     }
 
     static func scan(folder: URL, database: URL, output: URL, progress: URL, engine: URL,
@@ -35,6 +35,7 @@ public enum AnalysisService {
                      archiveDestination: URL? = nil,
                      clientID: String? = nil,
                      additionalOutputs: [URL] = [],
+                     expectedLogID: String? = nil,
                      runtimeConfiguration: EngineRuntimeResolver.Configuration) async throws -> FleetSnapshot {
         guard archiveDestination?.isFileURL ?? true else { throw AnalysisError.engine("Choisissez un dossier local pour les archives.") }
         let control = ProcessLifetime()
@@ -56,6 +57,7 @@ public enum AnalysisService {
                 if skipSnapshot { arguments.append("--skip-snapshot") }
                 if let archiveDestination { arguments.append(contentsOf: ["--archive-destination", archiveDestination.path]) }
                 if let clientID { arguments.append(contentsOf: ["--client-id", clientID]) }
+                if let expectedLogID { arguments.append(contentsOf: ["--expected-log-id", expectedLogID]) }
                 for output in additionalOutputs { arguments.append(contentsOf: ["--additional-output", output.path]) }
                 let status = try execute(runtime, arguments: arguments, control: control, stderr: stderr)
                 guard status == 0 else {
@@ -163,6 +165,7 @@ public enum AnalysisService {
         defer { try? writerInput?.close() }
         process.standardInput = writerInput ?? FileHandle.nullDevice
         process.environment = runtime.environment
+        try runtime.validateBeforeLaunch()
         try control.run(process)
         ProcessLifetime.wait(for: process)
         try control.finish()

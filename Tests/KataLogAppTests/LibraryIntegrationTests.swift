@@ -114,6 +114,70 @@ final class LibraryIntegrationTests: XCTestCase {
         XCTAssertTrue(library.snapshot.logs.isEmpty)
     }
 
+    func testInterruptedImportRepairsHistoryFromCommittedRowsInTheSameSession() async throws {
+        for cancel in [false, true] {
+            let root = try directory()
+            let resources = sourceRoot.appendingPathComponent("Sources/KataLog/Resources")
+            let script = root.appendingPathComponent("interrupt-fixture.py")
+            try """
+            import pathlib, sys, time
+            sys.path.insert(0, \(String(reflecting: resources.path)))
+            import analyzer, analyzer_cli
+            fixture = pathlib.Path(__file__).parent
+            original = analyzer.atomic_json
+            def progress(path, value):
+                original(path, value)
+                if sys.argv[1] == 'scan' and (fixture/'armed').exists() and value.get('completed') == 1:
+                    (fixture/'committed').touch()
+                    if (fixture/'cancel').exists():
+                        time.sleep(30)
+                    raise OSError('synthetic interruption after commit')
+            analyzer.atomic_json = progress
+            raise SystemExit(analyzer_cli.main(sys.argv[1:], analyzer))
+            """.write(to: script, atomically: true, encoding: .utf8)
+            let inputs = root.appendingPathComponent("inputs"), first = root.appendingPathComponent("seed.ulg")
+            try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: false)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["KATALOG_TEST_PYTHON"]))
+            process.arguments = ["-B", "-c", """
+                import sys
+                from pathlib import Path
+                sys.path.insert(0,sys.argv[1])
+                from fixture_ulog import synthetic_ulog
+                for path, name in zip(sys.argv[2:], ['seed', 'committed', 'unread']):
+                    Path(path).write_bytes(synthetic_ulog(drone_name=name,samples=3))
+                """, sourceRoot.appendingPathComponent("Tests").path, first.path,
+                inputs.appendingPathComponent("a.ulg").path, inputs.appendingPathComponent("b.ulg").path]
+            try process.run(); ProcessLifetime.wait(for: process)
+            XCTAssertEqual(process.terminationStatus, 0)
+            let library = LibraryStore(storageDirectory: root.appendingPathComponent("library"), engine: script, pagedNavigation: true)
+            _ = try await library.importCollectedFolder(first)
+            let preparedDeadline = Date().addingTimeInterval(6)
+            while !library.indexPrepared && Date() < preparedDeadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(library.indexPrepared)
+            try Data().write(to: root.appendingPathComponent("armed"))
+            if cancel { try Data().write(to: root.appendingPathComponent("cancel")) }
+            let task = Task { try await library.importCollectedFolder(inputs) }
+            let marker = root.appendingPathComponent("committed")
+            let commitDeadline = Date().addingTimeInterval(8)
+            while !FileManager.default.fileExists(atPath: marker.path) && Date() < commitDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+            if cancel { task.cancel() }
+            do { _ = try await task.value; XCTFail("Expected interruption") }
+            catch { XCTAssertEqual(error is CancellationError, cancel) }
+            library.loadHistory()
+            let repairedDeadline = Date().addingTimeInterval(8)
+            while Date() < repairedDeadline, library.historyPage?.snapshot.logs.count != 2 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertNil(library.queryError)
+            XCTAssertEqual(Set(library.historyPage?.snapshot.logs.map(\.fileName) ?? []), ["seed.ulg", "a.ulg"])
+            XCTAssertTrue(library.indexPrepared)
+        }
+    }
+
     func testNativeImportWithArchiveReusesCopyAndRemainsReadableAfterCardRemoval() async throws {
         let root = try directory(), card = root.appendingPathComponent("Card"), archives = root.appendingPathComponent("Archives")
         try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)

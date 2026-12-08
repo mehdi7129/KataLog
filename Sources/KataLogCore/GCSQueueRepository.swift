@@ -22,6 +22,7 @@ public final class GCSQueueRepository: @unchecked Sendable {
     private var encoded: [String: Data] = [:]
     private let readOnly: Bool
     private let encoder: JSONEncoder
+    private let decoder = JSONDecoder()
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static let pendingStates = states(in: .pending)
     private static let activeStates = states(in: .active)
@@ -228,6 +229,48 @@ public final class GCSQueueRepository: @unchecked Sendable {
 
     public func batchProgress(id: String, overlay: [GCSTransfer] = []) throws -> GCSBatchProgress {
         lock.lock(); defer { lock.unlock() }
+        var values = try batchProgressValues(id: id)
+        let latest = overlay.reduce(into: [String: GCSTransfer]()) { $0[$1.id] = $1 }
+        for current in latest.values {
+            if let previous = try transfer(id: current.id), previous.batchID == id {
+                add(previous, direction: -1, values: &values)
+            }
+            if current.batchID == id { add(current, direction: 1, values: &values) }
+        }
+        return progress(from: values)
+    }
+
+    /// The retained payloads and base aggregates must come from the same
+    /// SQLite snapshot, including when another instance owns the writer lease.
+    public func recoveredQueue(batchID: String, authorizedUUIDs: Set<String>) throws -> (transfers: [GCSTransfer], counts: Result<GCSQueueCounts, Error>) {
+        lock.lock(); defer { lock.unlock() }
+        try execute("BEGIN")
+        do {
+            let saved = try retainedTransfers()
+            var recovered = saved
+            for index in recovered.indices {
+                recovered[index].recoverAfterRelaunch()
+                if recovered[index].batchID == nil { recovered[index].batchID = batchID }
+            }
+            let counts = Result {
+                var values = try batchProgressValues(id: batchID)
+                var retryable = try retryableCount(authorizedUUIDs: authorizedUUIDs)
+                for (previous, current) in zip(saved, recovered) where !current.isSuccessful &&
+                    (previous.state != current.state || previous.batchID != current.batchID) {
+                    if previous.batchID == batchID { add(previous, direction: -1, values: &values) }
+                    if current.batchID == batchID { add(current, direction: 1, values: &values) }
+                    if authorizedUUIDs.contains(current.droneUUID) {
+                        retryable += (current.isRetryable ? 1 : 0) - (previous.isRetryable ? 1 : 0)
+                    }
+                }
+                return try GCSQueueCounts(progress: progress(from: values), retryable: retryable, total: transferCount())
+            }
+            try execute("COMMIT")
+            return (recovered, counts)
+        } catch { try? execute("ROLLBACK"); throw error }
+    }
+
+    private func batchProgressValues(id: String) throws -> [Double] {
         // Terminal successes and queued work need no JSON parsing. For partial work,
         // SQLite reads the existing phase fields without materializing the history in Swift.
         // This keeps the v1 schema/settings and read-only backup compatibility intact.
@@ -255,14 +298,10 @@ public final class GCSQueueRepository: @unchecked Sendable {
             """)
         defer { sqlite3_finalize(statement) }; bind(id, at: 1, to: statement)
         guard sqlite3_step(statement) == SQLITE_ROW else { throw AnalysisError.engine("Impossible de lire la progression de collecte.") }
-        var values = (0...8).map { sqlite3_column_double(statement, Int32($0)) }
-        let latest = overlay.reduce(into: [String: GCSTransfer]()) { $0[$1.id] = $1 }
-        for current in latest.values {
-            if let previous = try transfer(id: current.id), previous.batchID == id {
-                add(previous, direction: -1, values: &values)
-            }
-            if current.batchID == id { add(current, direction: 1, values: &values) }
-        }
+        return (0...8).map { sqlite3_column_double(statement, Int32($0)) }
+    }
+
+    private func progress(from values: [Double]) -> GCSBatchProgress {
         return GCSBatchProgress(totalCount: Int(GCSProgressMath.boundedInteger(values[0])), completedCount: Int(GCSProgressMath.boundedInteger(values[1])),
                                 failedCount: Int(GCSProgressMath.boundedInteger(values[2])), activeCount: Int(GCSProgressMath.boundedInteger(values[3])),
                                 pendingCount: Int(GCSProgressMath.boundedInteger(values[4])), stoppedCount: Int(GCSProgressMath.boundedInteger(values[5])),
@@ -342,7 +381,7 @@ public final class GCSQueueRepository: @unchecked Sendable {
         let size = sqlite3_column_bytes(statement, column)
         guard size > 0, size <= 1024 * 1024, let bytes = sqlite3_column_blob(statement, column) else { throw AnalysisError.engine("Entrée de file SQLite invalide.") }
         let data = Data(bytes: bytes, count: Int(size))
-        let item = try JSONDecoder().decode(GCSTransfer.self, from: data)
+        let item = try decoder.decode(GCSTransfer.self, from: data)
         encoded[item.id] = data
         return item
     }

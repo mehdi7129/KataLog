@@ -15,8 +15,6 @@ jobs:
         include:
           - {os: macos-15, major: '15', arch: arm64}
           - {os: macos-26, major: '26', arch: arm64}
-          - {os: macos-15-intel, major: '15', arch: x86_64}
-          - {os: macos-26-intel, major: '26', arch: x86_64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:

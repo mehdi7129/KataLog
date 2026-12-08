@@ -51,7 +51,7 @@ def check_version(helper, bench_python, root, version):
         connection = wait_for(lambda: json.loads((root/'vehicle/connection.json').read_text()), lambda data: bool(data.get('port')))
         destination = root/'downloads'; destination.mkdir()
         home = root/'home'; home.mkdir()
-        env = {key: value for key, value in os.environ.items() if not key.startswith(('PYTHON', 'DYLD_', 'KATALOG_'))}
+        env = {'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8'}
         env.update(HOME=str(home), PATH='/usr/bin:/bin', PYTHONHOME='/nonexistent/katalog-python',
                    PYTHONPATH='/nonexistent/katalog-modules', KATALOG_USB_BENCH_PORT=connection['port'])
 

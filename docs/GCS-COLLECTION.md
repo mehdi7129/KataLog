@@ -11,6 +11,22 @@ KataLog demande uniquement l'inventaire et le téléchargement des logs des dron
 appareils inconnus ; aucun ajout manuel préalable n’est requis. L'app ne pilote pas les drones et ne
 modifie ni firmware, paramètres ni fichiers distants.
 
+## Confiance de la connexion
+
+Le protocole présent dans le dépôt utilise MQTT sur TCP et un téléchargement
+HTTP. L’UUID du drone vient du pair distant. Les contrôles de chemin, taille,
+en-tête ULog et SHA-256 local vérifient la copie enregistrée.
+
+Utilisez le mode historique sur un réseau de confiance. **Exiger une GCS
+authentifiée** enregistre un choix persistant et refuse la connexion à ce
+protocole avant la découverte. La file et ses destinations sont conservées.
+
+Le futur adaptateur authentifié devra vérifier une clé ou un certificat épinglé
+avant la découverte. Il devra lier le manifeste du fichier à la session de contrôle
+et vérifier UUID, chemin, taille et SHA-256 avant la publication locale. La GCS ou
+une passerelle de confiance doit fournir le transport authentifié et ce manifeste.
+Les messages MQTT et les routes HTTP actuels ne fournissent pas ces preuves.
+
 ## Comportement de l'app
 
 - Connexion MQTT, reconnexion et expiration de télémétrie après 10 secondes.

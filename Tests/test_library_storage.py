@@ -1,6 +1,8 @@
 """Public fixtures for coherent SQLite backup and reversible restore."""
+from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import stat
@@ -34,9 +36,169 @@ class StorageTests(unittest.TestCase):
         db.close()
         (self.library / 'annotations.json').write_text(json.dumps({'schemaVersion': 1, 'stockNumbers': {'ulog:' + log['droneID']: 'TEST-001'}}))
         (self.library / 'views.json').write_text(json.dumps({'schemaVersion': 1, 'revision': 2, 'views': [], 'maskedMessageKeys': ['text-v1:7:WARNINGfixture']}))
-        (self.library / 'gcs-collection.json').write_text(json.dumps({'schemaVersion': 1, 'host': '', 'downloadDirectory': str(self.root / 'collection'), 'reconnect': True, 'queue': [{'id': 'job-test', 'state': 'downloading'}]}))
+        (self.library / 'gcs-collection.json').write_text(json.dumps({'schemaVersion': 1, 'host': '', 'downloadDirectory': str(self.root / 'collection'), 'reconnect': True, 'allowedUUIDs': [], 'autoImport': True, 'queue': [{'id': 'job-test', 'state': 'downloading', 'host': '127.0.0.1', 'droneUUID': '1234567890ABCDEF', 'remotePath': '/fs/microsd/log/test.ulg', 'destination': str(self.root / 'collection'), 'size': 100, 'completedBytes': 0}]}))
         (self.library / 'import-options.json').write_text(json.dumps({'schemaVersion': 1, 'archiveDirectory': str(self.root / 'chosen-archive')}))
         self.destination = self.root / 'backup.zip'
+
+    def test_backup_cannot_replace_unindexed_ulog_but_replaces_zip_privately(self):
+        path = self.root / 'unindexed.ulg'
+        path.write_bytes(b'ULog fixture outside the catalogue')
+        link = self.root / 'alias.zip'
+        link.symlink_to(path)
+        hardlink = self.root / 'linked.zip'
+        hardlink.hardlink_to(path)
+        original = storage.digest(path)
+        for complete in (False, True):
+            for destination in (path, link, hardlink):
+                with self.subTest(complete=complete, destination=destination):
+                    with self.assertRaises(ValueError):
+                        storage.backup(self.library, destination, include_ulog=complete)
+                    self.assertEqual(storage.digest(path), original)
+        permissions = os.umask(0o022)
+        try:
+            storage.backup(self.library, self.destination)
+            result = storage.backup(self.library, self.destination, include_ulog=True)
+        finally:
+            os.umask(permissions)
+        self.assertTrue(result['inspection']['includeUlog'])
+        self.assertEqual(self.destination.stat().st_mode & 0o777, 0o600)
+
+    def test_full_backup_relinks_unindexed_usb_and_gcs_without_fabricating_analysis(self):
+        destination = self.root / 'collected'
+        destination.mkdir()
+        usb_path, gcs_path = (destination / f'{kind}.ulg' for kind in ('usb', 'gcs'))
+        usb_path.write_bytes(b'ULog synthetic USB')
+        gcs_path.write_bytes(b'ULog synthetic GCS')
+        usb_sha, gcs_sha = map(storage.digest, (usb_path, gcs_path))
+        usb = dict(id='usb', state='downloaded', bytes=usb_path.stat().st_size, clientID='Beta',
+                   device=dict(identity='uid:0123456789ABCDEF', systemID=1, componentID=1, label='B'),
+                   log=dict(id=7, timeUTC=1700000000, size=usb_path.stat().st_size),
+                   destination=str(destination), localPath=str(usb_path), sha256=usb_sha, analysisPending=True)
+        (self.library / 'usb-collection.json').write_text(json.dumps(dict(schemaVersion=1, queue=[usb])))
+        config_path = self.library / 'gcs-collection.json'
+        config = json.loads(config_path.read_text())
+        config['queue'][0].update(state='importing', size=gcs_path.stat().st_size, completedBytes=gcs_path.stat().st_size,
+                                  destination=str(destination), localPath=str(gcs_path), sha256=gcs_sha, clientID='Alpha')
+        config_path.write_text(json.dumps(config))
+        result = storage.backup(self.library, self.destination, include_ulog=True)
+        self.assertEqual(result['archivedLogCount'], 3)
+        self.assertEqual(result['missingSourceCount'], 0)
+        for path in (usb_path, gcs_path, self.source):
+            path.unlink()
+        target = self.root / 'reopened'
+        storage.restore(self.destination, target)
+        for name, identity in (('usb-collection.json', usb_sha), ('gcs-collection.json', gcs_sha)):
+            state = json.loads((target / name).read_text())
+            job = state['queue'][0]
+            self.assertTrue(state['queuePaused'])
+            self.assertEqual(job['destination'], str(destination))
+            self.assertEqual(storage.digest(Path(job['localPath'])), identity)
+            self.assertEqual(job['clientID'], 'Beta' if name.startswith('usb') else 'Alpha')
+        with closing(sqlite3.connect(target / 'library.sqlite')) as db:
+            self.assertEqual(db.execute('SELECT id FROM logs').fetchall(), [(self.identity,)])
+            self.assertEqual(set(db.execute('SELECT log_id FROM sources')), {(self.identity,)})
+
+    def test_filesystem_sidecars_stay_out_of_backup_and_restore_manifest(self):
+        def simulate_sidecars(original, destination):
+            version = native_copy(original, destination)
+            destination.with_name('._' + destination.name).write_bytes(b'AppleDouble metadata')
+            (destination.parent.parent / '._state').write_bytes(b'AppleDouble directory metadata')
+            return version
+
+        native_copy = storage.copy_database
+        with patch.object(storage, 'copy_database', side_effect=simulate_sidecars):
+            storage.backup(self.library, self.destination)
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertTrue(all('._' not in name for name in archive.namelist()))
+
+        target = self.root / 'restore-with-sidecars'
+        native_extract = storage.shutil.copyfileobj
+        def extract(source, destination, *args, **kwargs):
+            native_extract(source, destination, *args, **kwargs)
+            member = Path(destination.name)
+            if member.is_absolute() and member.name == 'annotations.json':
+                member.with_name('._' + member.name).write_bytes(b'AppleDouble metadata')
+
+        with patch.object(storage.shutil, 'copyfileobj', side_effect=extract):
+            storage.restore(self.destination, target)
+        self.assertTrue((target / 'annotations.json').is_file())
+        self.assertFalse((target / '._annotations.json').exists())
+
+    def test_restore_checks_destination_volume_before_inflating_any_entry(self):
+        storage.backup(self.library, self.destination)
+        target = self.root / 'no-space'
+        target.mkdir()
+        with patch.object(storage.shutil, 'disk_usage', return_value=type('Disk', (), {'free': 0})()), \
+             patch.object(zipfile.ZipFile, 'open', side_effect=AssertionError('Inflated before the space check')):
+            with self.assertRaisesRegex(ValueError, 'Espace insuffisant pour préparer la restauration'):
+                storage.restore(self.destination, target)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_invalid_usb_business_schema_rejected_before_replacement(self):
+        storage.backup(self.library, self.destination)
+        def alter(contents):
+            name = 'state/usb-collection.json'
+            contents[name] = b'{"schemaVersion":1,"queue":[{"id":"invalid","state":"downloaded","bytes":0}]}'
+            manifest = json.loads(contents['manifest.json'])
+            manifest['files'].append(dict(name=name, sizeBytes=len(contents[name]), sha256=hashlib.sha256(contents[name]).hexdigest()))
+            contents['manifest.json'] = json.dumps(manifest)
+        self.rewrite_archive(alter)
+        target = self.root / 'preserved'
+        target.mkdir()
+        original = target / 'annotations.json'
+        original.write_text('{"schemaVersion":1,"stockNumbers":{"synthetic":"A"}}')
+        with self.assertRaisesRegex(ValueError, 'collecte illisible'):
+            storage.inspect_backup(self.destination)
+        with patch.object(storage, 'capture_state_files', side_effect=AssertionError('invalid queue admitted')):
+            with self.assertRaisesRegex(ValueError, 'collecte illisible'):
+                storage.restore(self.destination, target)
+        self.assertIn('synthetic', original.read_text())
+        self.assertFalse((target / 'usb-collection.json').exists())
+
+    def test_legacy_wal_archive_restores_more_than_200_coherent_jobs_without_sidecars(self):
+        queue = self.library / 'gcs-queue.sqlite'
+        with sqlite3.connect(queue) as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                PRAGMA user_version=1;
+                CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                CREATE TABLE batch_cache(batch_id TEXT,identity TEXT);
+                CREATE TABLE transfers(position INTEGER PRIMARY KEY,id TEXT UNIQUE,state TEXT,batch_id TEXT,
+                    uuid TEXT,remote_path TEXT,destination TEXT,size INTEGER,completed_bytes INTEGER,
+                    remote_busy_until REAL,payload BLOB);
+            """)
+            config = json.loads((self.library / 'gcs-collection.json').read_text())
+            for index in range(251):
+                job = dict(config['queue'][0], id=f'job-{index}', remotePath=f'/fs/microsd/log/{index}.ulg',
+                           state='retrying' if index % 2 else 'queued', clientID='synthetic', nextRetryAt=800000000)
+                db.execute('INSERT INTO transfers VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                           (index, job['id'], job['state'], None, job['droneUUID'], job['remotePath'], job['destination'],
+                            job['size'], job['completedBytes'], None, json.dumps(job).encode()))
+        db.close()
+        storage.backup(self.library, self.destination)
+        with zipfile.ZipFile(self.destination) as archive:
+            image = archive.read('state/gcs-queue.sqlite')
+        self.assertEqual(image[18:20], b'\x01\x01')
+        def use_legacy_wal_image(contents):
+            name = 'state/gcs-queue.sqlite'
+            contents[name] = image[:18] + b'\x02\x02' + image[20:]
+            manifest = json.loads(contents['manifest.json'])
+            next(entry for entry in manifest['files'] if entry['name'] == name)['sha256'] = hashlib.sha256(contents[name]).hexdigest()
+            contents['manifest.json'] = json.dumps(manifest)
+        self.rewrite_archive(use_legacy_wal_image)
+        storage.inspect_backup(self.destination)
+        target = self.root / 'legacy-restored'
+        storage.restore(self.destination, target)
+        restored = target / queue.name
+        self.assertEqual(restored.read_bytes()[18:20], b'\x01\x01')
+        self.assertEqual(list(target.glob('gcs-queue.sqlite-*')), [])
+        with closing(sqlite3.connect(restored.as_uri() + '?mode=ro', uri=True)) as db:
+            jobs = list(storage.gcs_rows(db))
+            self.assertEqual(len(jobs), 251)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM transfers WHERE state='interrupted'").fetchone(), (251,))
+        for index, (_, job) in enumerate(jobs):
+            self.assertEqual((job['id'], job['state'], job['clientID'], job['nextRetryAt']),
+                             (f'job-{index}', 'interrupted', 'synthetic', 800000000))
 
     def test_sqlite_backup_includes_committed_wal_and_configs(self):
         db = sqlite3.connect(self.database)
@@ -134,11 +296,12 @@ class StorageTests(unittest.TestCase):
 
     def test_backup_late_full_disk_keeps_preexisting_archive_and_cleans_staging(self):
         import errno
-        self.destination.write_bytes(b'previous backup retained')
+        storage.backup(self.library, self.destination)
+        previous = self.destination.read_bytes()
         with patch.object(storage, 'copy_database', side_effect=OSError(errno.ENOSPC, 'simulated late full disk')):
             with self.assertRaises(OSError):
                 storage.backup(self.library, self.destination, include_ulog=True)
-        self.assertEqual(self.destination.read_bytes(), b'previous backup retained')
+        self.assertEqual(self.destination.read_bytes(), previous)
         self.assertEqual(list(self.root.glob('katalog-backup-*')), [])
         self.assertTrue(self.source.exists())
 

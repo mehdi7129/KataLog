@@ -37,6 +37,17 @@ _mount_spec = importlib.util.spec_from_file_location("katalog_dmg_mount", Path(_
 dmg_mount = importlib.util.module_from_spec(_mount_spec)
 _mount_spec.loader.exec_module(dmg_mount)
 
+RELEASE_TEAM_ID = "X524H8XA4L"
+RELEASE_IDENTIFIERS = ("com.mehdiguiard.katalog", "com.mehdiguiard.katalog.engine")
+
+
+def release_requirement(identifier):
+    return (f'identifier "{identifier}" and anchor apple generic and '
+            'certificate 1[field.1.2.840.113635.100.6.2.6] exists and '
+            'certificate leaf[field.1.2.840.113635.100.6.1.13] exists and '
+            f'certificate leaf[subject.OU] = "{RELEASE_TEAM_ID}"')
+
+
 PARSER_VERSION = "1.4.1"
 SPARKLE_VERSION = "2.10.0"
 HELPER_BUNDLE = Path("Contents/Helpers/KataLogEngine.app")
@@ -593,7 +604,13 @@ class Verification:
 
     def signature(self):
         self.command(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", self.app])
-        return {"strict": True, "deep": True}
+        details = {"strict": True, "deep": True}
+        if self.require_notarized:
+            targets = (self.app, self.app / "Contents/Helpers/KataLogEngine.app")
+            for target, identifier in zip(targets, RELEASE_IDENTIFIERS, strict=True):
+                self.command(["/usr/bin/codesign", "--verify", "--strict", "-R=" + release_requirement(identifier), target])
+            details["teamID"] = RELEASE_TEAM_ID
+        return details
 
     def notarization(self, path, kind):
         self.command(["/usr/bin/xcrun", "stapler", "validate", path])
@@ -1138,15 +1155,16 @@ def main(argv=None):
     verifier.check("portable-native-runtime", verifier.portable_macho)
     verifier.check("signed-update-infrastructure", verifier.updates)
     verifier.check("strict-code-signature", verifier.signature)
-    verifier.check("native-runtime-policy", verifier.runtime_policy)
-    if verifier.allow_runtime:
-        verifier.check("autonomous-runtime-and-synthetic-import", verifier.runtime)
     if args.require_notarized:
         verifier.check("app-notarization-and-gatekeeper", lambda: verifier.notarization(verifier.app, "app"))
     if args.dmg:
         verifier.check("dmg-integrity-and-installation-layout", lambda: verifier.dmg(args.dmg.resolve()))
         if args.require_notarized:
             verifier.check("dmg-notarization-and-gatekeeper", lambda: verifier.notarization(args.dmg.resolve(), "dmg"))
+    if all(item["status"] == "passed" for item in verifier.report["checks"]):
+        verifier.check("native-runtime-policy", verifier.runtime_policy)
+        if verifier.allow_runtime:
+            verifier.check("autonomous-runtime-and-synthetic-import", verifier.runtime)
     success = all(item["status"] == "passed" for item in verifier.report["checks"])
     verifier.report["status"] = ("inspection-passed" if args.skip_runtime else "passed") if success else "failed"
     verifier.report["finishedAtUTC"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

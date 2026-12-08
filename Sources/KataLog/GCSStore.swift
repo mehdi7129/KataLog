@@ -23,6 +23,7 @@ final class GCSStore: ObservableObject {
             else if host != oldValue { cancelPendingDiscoveryReconnect() }
         }
     }
+    @Published private(set) var requireAuthenticatedPeer = false
     @Published private(set) var isConnected = false
     @Published private(set) var isConnecting = false
     @Published private(set) var isBusy = false { didSet { updateCollectionActivity() } }
@@ -220,7 +221,7 @@ final class GCSStore: ObservableObject {
 
     // Called by model updates, never by SwiftUI getters. A failed read preserves
     // only the last explicit snapshot for this batch and authorized fleet.
-    private func loadInitialCounts() {
+    private func loadInitialCounts(_ recovered: Result<GCSQueueCounts, Error>?) {
         // Background maintenance may own the repository lock. Its final save or
         // the existing timer refreshes counts after the gate is released.
         guard !isMaintenanceBlocked else { return }
@@ -228,7 +229,7 @@ final class GCSStore: ObservableObject {
             if let queueStorageIssue { throw AnalysisError.unavailable(queueStorageIssue) }
             let progress: GCSBatchProgress, retryable: Int, total: Int
             if let queueRepository {
-                let counts = try queueRepository.counts(batchID: currentBatchID, authorizedUUIDs: allowedUUIDs, overlay: dirtyTransfers)
+                let counts = try recovered?.get() ?? queueRepository.counts(batchID: currentBatchID, authorizedUUIDs: allowedUUIDs, overlay: dirtyTransfers)
                 progress = counts.progress; retryable = counts.retryable; total = counts.total
             } else {
                 guard hasCompleteInMemoryQueue else { throw AnalysisError.unavailable("La file complète ne peut pas être lue.") }
@@ -408,14 +409,23 @@ final class GCSStore: ObservableObject {
         }
         host = state.host
         collectionClientID = state.collectionClientID
+        requireAuthenticatedPeer = state.requireAuthenticatedPeer ?? false
         maxConcurrentDownloads = min(4, max(1, state.concurrentDownloads ?? GCSQueuePolicy.maxConcurrentDownloads))
         retryLimit = max(0, state.retryLimit ?? 0)
-        allowedUUIDs = Set(state.allowedUUIDs.filter(GCSIdentity.isValid).map { $0.uppercased() })
+        let restoredAllowedUUIDs = Set(state.allowedUUIDs.filter(GCSIdentity.isValid).map { $0.uppercased() })
+        allowedUUIDs = restoredAllowedUUIDs
+        let restoredBatchID = state.currentBatchID ?? UUID().uuidString
+        currentBatchID = restoredBatchID
+        var restoredCounts: Result<GCSQueueCounts, Error>?
         if !startupStorageDeferred, let saved = try? JSONDecoder().decode(GCSCollectionState.self, from: Data(contentsOf: legacyStateURL)) { legacyTransfers = saved.queue }
         if !startupStorageDeferred, FileManager.default.fileExists(atPath: queueDatabaseURL.path) {
             do {
                 let repository = try GCSQueueRepository(url: queueDatabaseURL, readOnly: true)
-                if try repository.hasMigratedLegacy { state.queue = try repository.retainedTransfers() }
+                if try repository.hasMigratedLegacy {
+                    let recovered = try repository.recoveredQueue(batchID: restoredBatchID, authorizedUUIDs: restoredAllowedUUIDs)
+                    state.queue = recovered.transfers
+                    restoredCounts = recovered.counts
+                }
                 queueRepository = repository; hasCompleteInMemoryQueue = false
             } catch { loadError = error.localizedDescription; queueStorageIssue = loadError }
         } else if state.queueStorageVersion != nil {
@@ -423,7 +433,6 @@ final class GCSStore: ObservableObject {
             queueStorageIssue = loadError
         }
         for i in state.queue.indices { state.queue[i].recoverAfterRelaunch() }
-        currentBatchID = state.currentBatchID ?? UUID().uuidString
         for i in state.queue.indices where state.queue[i].batchID == nil { state.queue[i].batchID = currentBatchID }
         if queueRepository == nil || (try? queueRepository?.hasMigratedLegacy) == false { legacyTransfers = state.queue }
         queue = state.queue
@@ -445,7 +454,7 @@ final class GCSStore: ObservableObject {
             destinationSnapshot = DestinationSnapshot(url: downloadDirectory,
                 issue: directoryIssue.map { $0(downloadDirectory) } ?? Self.directoryIssue(downloadDirectory))
         }
-        loadInitialCounts()
+        loadInitialCounts(restoredCounts)
         termination = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification).sink { [weak self] _ in
             self?.stopForTermination()
         }
@@ -455,7 +464,7 @@ final class GCSStore: ObservableObject {
         let isValid = id.isEmpty || library?.clients.profiles.contains(where: { $0.id == id }) == true
         // View synchronization is not a mutation when the destination is unchanged.
         if isValid, (collectionClientID ?? "") == id { return }
-        guard permitMutation(), !isBusy else { return }
+        guard permitMutation() else { return }
         guard isValid else {
             errorMessage = "Ce client n’existe plus. Choisissez un destinataire."; return
         }
@@ -707,6 +716,7 @@ final class GCSStore: ObservableObject {
         rebuildQueueIndexes()
         host = state.host
         collectionClientID = state.collectionClientID
+        requireAuthenticatedPeer = state.requireAuthenticatedPeer ?? false
         maxConcurrentDownloads = min(4, max(1, state.concurrentDownloads ?? GCSQueuePolicy.maxConcurrentDownloads))
         retryLimit = max(0, state.retryLimit ?? 0)
         transferRates = GCSTransferRates()
@@ -737,8 +747,19 @@ final class GCSStore: ObservableObject {
         return nil
     }
 
+    func chooseAuthenticatedGCS(_ required: Bool) {
+        guard permitMutation(), discoveryTask == nil, !isConnected, !isConnecting, !isBusy else { return }
+        requireAuthenticatedPeer = required
+        if required { reconnect = false }
+        persist()
+    }
+
     func connect() {
         guard permitMutation() else { return }
+        guard !requireAuthenticatedPeer else {
+            errorMessage = "Authentification GCS requise. Cette version du protocole Drotek ne fournit pas de preuve d’identité."
+            return
+        }
         pendingAttachmentReconnect = false
         guard discoveryTask == nil || discoveryTask?.isCancelled == true else { return }
         let value = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1468,8 +1489,11 @@ final class GCSStore: ObservableObject {
         for i in candidates {
             let key = GCSTransferSource(updated[i])
             guard identities.insert(key).inserted else { continue }
-            updated[i].state = "queued"; updated[i].error = nil; updated[i].completedBytes = 0
-            updated[i].attemptCount = 0; updated[i].nextRetryAt = nil; updated[i].batchID = currentBatchID
+            let interrupted = updated[i].state == "interrupted"
+            updated[i].state = interrupted && (updated[i].nextRetryAt ?? .distantPast) > Date() ? "retrying" : "queued"
+            updated[i].error = nil; updated[i].completedBytes = 0
+            if !interrupted { updated[i].attemptCount = 0; updated[i].nextRetryAt = nil }
+            updated[i].batchID = currentBatchID
             updated[i].phase = nil; updated[i].phaseBytes = nil; updated[i].phaseTotal = nil
             dirtyTransferIDs.insert(updated[i].id)
         }
@@ -1652,11 +1676,11 @@ final class GCSStore: ObservableObject {
         }
         do {
             try Task.checkCancellation()
-            guard let local = job.localPath else { throw AnalysisError.engine("Le fichier collecté est introuvable.") }
+            guard let local = job.localPath, let hash = job.sha256 else { throw AnalysisError.engine("La preuve de la copie collectée est introuvable.") }
             let collectedFile = URL(fileURLWithPath: local)
             let result: FleetSnapshot
             if let importOverride { result = try await importOverride(collectedFile, job.clientID) }
-            else if let library { result = try await library.importCollectedFolder(collectedFile, expectedLogID: job.sha256, clientID: job.clientID) }
+            else if let library { result = try await library.importCollectedFolder(collectedFile, expectedLogID: hash, clientID: job.clientID) }
             else { throw AnalysisError.unavailable("La bibliothèque doit être ouverte pour analyser le fichier collecté.") }
             try Task.checkCancellation()
             guard let log = result.logs.first(where: { $0.id == job.sha256 }), log.status != "error",
@@ -1820,6 +1844,7 @@ final class GCSStore: ObservableObject {
         let generation = storageGeneration
         var state = GCSCollectionState(downloadDirectory: downloadDirectory.path)
         state.collectionClientID = collectionClientID
+        state.requireAuthenticatedPeer = requireAuthenticatedPeer
         state.concurrentDownloads = maxConcurrentDownloads; state.retryLimit = retryLimit
         state.host = host; state.allowedUUIDs = proposed ?? allowedUUIDs; state.autoImport = autoImport
         state.reconnect = reconnect; state.queue = []; state.queueStorageVersion = 1

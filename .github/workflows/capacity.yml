@@ -12,6 +12,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/capacity.yml'
+      - 'Sources/KataLog/**'
+      - 'Sources/KataLogCore/**'
+      - 'Tests/KataLogAppTests/GCS*'
+      - 'Tests/KataLogAppTests/USB*'
+      - 'Tests/KataLogAppTests/WorkspacePreviewTests.swift'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'requirements-runtime.txt'
       - 'Tests/benchmark_library_repository.py'
       - 'tools/write-ci-context.py'
 permissions:

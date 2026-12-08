@@ -1,9 +1,8 @@
 # Distribution macOS hors App Store
 
-La génération 0.9.0 distribue deux apps natives : **arm64** pour Apple Silicon et
-**x86_64** pour Intel, avec macOS **15 minimum**. Chaque app contient son moteur
-Python et utilise un flux Sparkle stable propre à son architecture. Aucun Python,
-Homebrew ni Rosetta n’est nécessaire chez l’utilisateur.
+Depuis 0.9.1, KataLog est distribué pour **Apple Silicon (arm64)** avec macOS
+**15 minimum**. Le moteur Python est embarqué et le flux Sparkle stable est
+`updates/stable/appcast.xml`. GitHub conserve les versions Intel historiques.
 
 La version **0.9.0, build 28** est publiée le **14 novembre 2026**, après
 **0.8.8, build 27**. Sa [recette](RELEASE-0.9.0.md) consigne les binaires natifs
@@ -24,7 +23,7 @@ La [recette 0.8.8](RELEASE-0.8.8.md) conserve uniquement ses résultats historiq
 3. Contrôler `tools/check-publication.py --include-untracked`, le diff, l’historique,
    les auteurs et les assets. Aucun log réel, identifiant de flotte, secret ou chemin
    personnel ne doit être ajouté aux sources ou aux rapports publics.
-4. Qualifier le commit exact sur des runners natifs ARM64 et Intel. Conserver les
+4. Qualifier le commit exact sur des runners Apple Silicon sur macOS 15 et 26. Conserver les
    rapports, l’architecture effective, la version de macOS et les SHA des archives.
    Une compilation croisée ou une inspection des en-têtes ne qualifie pas le runtime.
 
@@ -33,7 +32,7 @@ USB/Intel. Le [banc USB](USB-COLLECTION.md#banc-sans-matériel) ne contacte aucu
 
 ## Construire nativement
 
-Sur chaque architecture :
+Sur un Mac Apple Silicon.
 
 ```sh
 KATALOG_ARCH="$(uname -m)" bash tools/build-app.sh
@@ -71,14 +70,13 @@ KATALOG_SIGN_IDENTITY='Developer ID Application: NOM (TEAMID)' \
 La clé privée reste dans le Trousseau local. Une CI de build n’en a pas besoin.
 Les workflows peuvent produire une archive ad hoc avec les métadonnées stables ;
 cette archive est récupérée et signée localement après contrôle de son SHA et de
-son commit. La signature de l’archive Intel peut être réalisée sur un Mac ARM :
+son commit. Signer une copie de travail sur le Mac de distribution.
 
 ```sh
 python3 tools/sign-bundle.py --app /chemin/KataLog.app \
   --identity 'Developer ID Application: NOM (TEAMID)'
 ```
 
-Cela ne remplace pas l’exécution de ce bundle final sur un runner Intel.
 
 ## Notariser l’app et le DMG
 
@@ -109,14 +107,12 @@ sur un volume local, vérifie la copie montée, signe, notarise, agrafe et valid
 l’image avant de copier ses octets vers la destination. Un DMG existant n’est
 jamais remplacé. `KATALOG_DMG_PATH` permet un autre chemin.
 
-Pour fabriquer le DMG Intel sur ARM, `KATALOG_DMG_SKIP_RUNTIME=1` autorise uniquement
-l’inspection croisée. Son rapport est incomplet par définition : la recette native
-Intel du bundle final reste obligatoire. Aucun attribut FinderInfo n’est ajouté
-au bundle signé ; cela casserait sa vérification stricte.
+Aucun attribut FinderInfo n’est ajouté au bundle signé. Cet attribut peut invalider
+la signature stricte.
 
 ## Qualifier les fichiers finaux
 
-Sur un Mac de l’architecture de l’app :
+Sur un Mac Apple Silicon.
 
 ```sh
 python3 tools/verify-distribution.py --app /chemin/KataLog.app \
@@ -138,34 +134,45 @@ SHA exact, cache, mauvais UID, appareil armé, SIGTERM et libération du port.
 architecture. Le résultat `inspection-passed` n’est pas une qualification native.
 Les workflows conservent la preuve de l’exécution native finale séparément.
 
+Le workflow de build sur `main` atteste le ZIP ad hoc et le manifeste de contenu
+Apple Silicon. Récupérer l’archive et le fichier `KataLog-build-content.json` du
+job de packaging macOS 15 au même commit. Contrôler leur attestation avant la
+signature locale. Garder la clé Developer ID et le profil Apple dans le Trousseau.
+
+Ajouter le manifeste original au draft avec les ZIP et DMG finaux. La qualification
+`verify-signed` vérifie son attestation depuis le commit exact de `main` et lie
+son empreinte aux deux archives sélectionnées. Elle compare les deux bundles au
+manifeste avant exécution. Le calcul conserve les octets Mach-O jusqu’au début
+de la signature embarquée et exclut son enveloppe, sa réservation en mémoire
+dans `__LINKEDIT` et les tickets Apple. Il vérifie les bornes, le segment en
+lecture seule et la disposition de chaque tranche universelle. Le résultat ne
+dépend pas de la manière dont la version locale de `codesign` retire la signature.
+
+Le téléchargement du draft est isolé dans un job dédié. Les tests exécutent les
+binaires sur macOS 15 et 26 Apple Silicon avec `permissions: {}`. Après réussite
+des deux smokes, un job sans exécution des binaires atteste les ZIP et DMG finaux
+avec le prédicat de promotion `signed-distribution/v1`. Il conserve le lien avec
+l’attestation du build et les deux reçus natifs.
+
 Copier également l’app depuis le DMG, éjecter celui-ci et tester l’interface avec
 une bibliothèque synthétique isolée. Vérifier collecte, ajout de plusieurs appareils,
 import et conservation après redémarrage. Ne jamais prendre la bibliothèque réelle
-comme fixture. Une recette CI Intel ne constitue pas un essai physique USB Aqua.
+comme fixture. Un essai CI sur pseudo-terminal couvre le protocole USB simulé.
 
 ## Publier puis activer les mises à jour
 
 Committer les sources et docs qualifiées. Créer un tag annoté correspondant à cet
 arbre exact ; une fusion peut changer le SHA du commit, mais pas son arbre qualifié.
-Publier les deux DMG, les deux ZIP, les sources correspondantes et `SHA256SUMS`.
+Publier le DMG arm64, le ZIP arm64, le manifeste de build, les sources
+correspondantes et `SHA256SUMS`.
 Calculer les hashes après tous les staplings. Vérifier les téléchargements publics,
 leurs signatures et la concordance des sources avec le tag. Ne remplacer aucun asset.
 
-| Architecture | Flux stable |
-| --- | --- |
-| Apple Silicon | `updates/stable/appcast.xml` — emplacement historique conservé |
-| Intel | `updates/stable-intel/appcast.xml` |
+Le flux `updates/stable/appcast.xml` sert les nouvelles mises à jour Apple Silicon.
+Le flux Intel historique reste associé à la 0.9.0.
 
-Les URLs embarquées pointent vers ces fichiers de la branche `main` sur
-`raw.githubusercontent.com/mehdi7129/KataLog/`. Les deux flux utilisent la clé
-publique stable vérifiée. Sparkle 2.10 reconnaît la contrainte `arm64` ; il ne
-fournit pas de filtre équivalent `x86_64`. La séparation des URLs empêche de proposer
-le mauvais package. Le générateur vérifie architecture, URL, nom d’archive et build.
-
-Préparer et signer chaque ZIP et chaque feed avec `tools/update-feed.py prepare`,
-en indiquant `--architecture arm64` ou `x86_64`, l’URL de l’asset immuable et le
-build effectivement servi auparavant. Le premier flux Intel utilise `--previous-build 0`, après vérification de l’absence
-d’un flux antérieur.
+Préparer et signer le ZIP et le flux avec `tools/update-feed.py prepare`, en
+indiquant `--architecture arm64`, l’URL immuable et le build servi auparavant.
 Utiliser l’outil officiel `sign_update` et la clé du Trousseau ; ne pas exporter de clé
 privée dans le dépôt. Publier les feeds uniquement après vérification des assets.
 

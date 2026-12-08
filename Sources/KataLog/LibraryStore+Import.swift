@@ -50,14 +50,14 @@ extension LibraryStore {
             do {
                 let result: FleetSnapshot
                 if self.usesPagedNavigation {
-                    let scanned = try await AnalysisService.scanPaged(folder: folder, database: database, output: output, progress: progressFile, engine: engine, archiveDestination: archiveDestination, clientID: clientID)
+                    let scanned = try await AnalysisService.scanPaged(folder: folder, database: database, output: output, progress: progressFile, engine: engine, archiveDestination: archiveDestination, clientID: clientID, expectedLogID: expectedLogID)
                     var request = LibraryQueryRequest(annotations: self.annotations.state)
                     request.scope.includeMasked = true
                     if let expectedLogID { request.scope.logIDs = [expectedLogID] }
                     var page = try await LibraryQueryService.page(LibraryLogPage.self, request: request, database: database, engine: engine, readOnly: true).snapshot
                     page.importStats = scanned.importStats; page.archiveResult = scanned.archiveResult; result = page
                 } else {
-                    result = try await AnalysisService.scan(folder: folder, database: database, output: output, progress: progressFile, engine: engine, archiveDestination: archiveDestination, clientID: clientID)
+                    result = try await AnalysisService.scan(folder: folder, database: database, output: output, progress: progressFile, engine: engine, archiveDestination: archiveDestination, clientID: clientID, expectedLogID: expectedLogID)
                 }
                 self.annotations.reconcileIdentities(in: result.logs)
                 let annotated = self.annotations.state.applying(to: result)
@@ -73,12 +73,28 @@ extension LibraryStore {
                 self.diagnostics.record(.importCompleted, code: stats.failed > 0 ? .analysisFailed : .none, correlation: diagnosticOperation, metrics: [.items: Int64(stats.discovered), .completedItems: Int64(stats.imported + stats.unchanged + stats.duplicates)])
                 if self.usesPagedNavigation { Task { self.reloadNavigationSessions() } }
                 return annotated
-            } catch is CancellationError {
-                self.diagnostics.record(.importFailed, code: .cancelled, correlation: diagnosticOperation)
-                self.statusMessage = "Import annulé. Les logs déjà traités sont conservés ; un nouvel import reprendra la lecture."
-                Task { self.reload() }
-                throw CancellationError()
-            } catch { self.diagnostics.record(.importFailed, code: .analysisFailed, correlation: diagnosticOperation); self.errorMessage = error.localizedDescription; throw error }
+            } catch {
+                self.indexPrepared = false
+                if self.usesPagedNavigation && FileManager.default.fileExists(atPath: database.path) {
+                    // The scan's child has exited, and this import still owns
+                    // admission. Keep the writer lease while repairing committed
+                    // rows, including when the original task was cancelled.
+                    let repair = Task {
+                        try await AnalysisService.run(["ensure-index", "--database", database.path], engine: engine)
+                    }
+                    if (try? await repair.value) != nil { self.indexPrepared = true }
+                }
+                if error is CancellationError {
+                    self.diagnostics.record(.importFailed, code: .cancelled, correlation: diagnosticOperation)
+                    self.statusMessage = "Import annulé. Les logs déjà traités sont conservés."
+                    Task { self.reload() }
+                } else {
+                    self.diagnostics.record(.importFailed, code: .analysisFailed, correlation: diagnosticOperation)
+                    self.errorMessage = error.localizedDescription
+                    if self.usesPagedNavigation { Task { self.reloadNavigationSessions() } }
+                }
+                throw error
+            }
         }
         importTask = task
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }

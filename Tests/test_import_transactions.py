@@ -1,4 +1,5 @@
 """Per-file import publication with synthetic ULogs and real SQLite failures."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -55,6 +56,51 @@ class ImportTransactionTests(unittest.TestCase):
             db.commit()
         finally:
             db.close()
+
+    def test_collected_hash_guards_canonical_rows_even_if_expected_analysis_exists(self):
+        collected = self.root / 'collected.ulg'
+        collected.write_bytes(synthetic_ulog(drone_name='Replacement', samples=3))
+        output = self.root / 'result.json'
+        beta = '00000000-0000-0000-0000-000000000002'
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute('INSERT INTO clients VALUES(?,?)', (beta, 'Synthetic Beta'))
+            db.commit()
+        for indexed in (False, True):
+            with self.subTest(indexed=indexed):
+                if indexed:
+                    self.scan()
+                before = self.recorded_state()
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    analyzer.scan(collected, self.database, output, client_id=beta, expected_log_id=self.identity)
+                self.assertEqual(self.recorded_state(), before)
+                self.assertFalse(output.exists())
+        collected.write_bytes(self.source.read_bytes())
+        accepted = analyzer.scan(collected, self.database, output, client_id=beta, expected_log_id=self.identity)
+        self.assertEqual(accepted['importStats']['duplicates'], 1)
+        self.assertEqual(self.recorded_state()['log_clients'], [(self.identity, self.client)])
+
+    def test_scan_rejects_nonregular_and_counts_logical_batch_bytes(self):
+        from os import mkfifo
+        directory = self.root / 'selected'
+        directory.mkdir()
+        (directory / 'alias.ulg').symlink_to(self.source)
+        mkfifo(directory / 'pipe.ulg')
+        sparse = directory / 'z-sparse.ulg'
+        with sparse.open('wb') as stream:
+            stream.truncate(self.source.stat().st_size * 40)
+        first = directory / 'first.ulg'
+        first.write_bytes(self.source.read_bytes())
+        (directory / 'second.ulg').write_bytes(first.read_bytes())
+        size = first.stat().st_size
+        with patch.object(analyzer, 'MAX_IMPORT_FILE_BYTES', size * 2), patch.object(analyzer, 'MAX_IMPORT_BATCH_BYTES', size), \
+             patch.object(analyzer, 'digest_file', wraps=analyzer.digest_file) as hash_input:
+            result = self.scan(directory)
+        self.assertEqual(result['importStats']['imported'], 1)
+        self.assertEqual(result['importStats']['failed'], 4)
+        self.assertEqual([call.args[0] for call in hash_input.call_args_list], [first])
+        self.assertEqual(self.recorded_state()['files'][0][0], str(first))
+        with self.assertRaisesRegex(ValueError, 'lien symbolique'):
+            self.scan(directory / 'alias.ulg')
 
     def test_changed_source_publishes_only_retryable_path_error(self):
         original_analyze = analyzer.analyze_file

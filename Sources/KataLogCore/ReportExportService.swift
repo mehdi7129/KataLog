@@ -292,7 +292,29 @@ public enum ReportExportService {
     }
 
     static func atomicPublishFile(_ source: URL, to destination: URL) throws {
+        let descriptor = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(descriptor) }
+        var volume = statfs()
+        let volumeKnown = Darwin.fstatfs(descriptor, &volume) == 0
+        let type = withUnsafeBytes(of: volume.f_fstypename) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        let noPOSIXPermissions = volumeKnown && ["msdos", "exfat"].contains(type)
+        if !noPOSIXPermissions {
+            guard Darwin.fchmod(descriptor, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try requirePrivateMode(source)
+        }
         guard Darwin.rename(source.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if !noPOSIXPermissions { try requirePrivateMode(destination) }
+    }
+
+    private static func requirePrivateMode(_ file: URL) throws {
+        var attributes = stat()
+        guard Darwin.lstat(file.path, &attributes) == 0,
+              attributes.st_mode & S_IFMT == S_IFREG, attributes.st_mode & 0o777 == 0o600 else {
+            throw AnalysisError.engine("Le volume ne garantit pas les permissions privées du rapport JSON.")
+        }
     }
 
     static func atomicPublishFolder(_ source: URL, to destination: URL) throws {

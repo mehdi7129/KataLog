@@ -5,6 +5,7 @@ restored jobs are interrupted, and verified ULogs have one new managed copy.
 """
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -30,10 +31,10 @@ CONFIG_NAMES = frozenset((RECEIPT_NAME, "annotations.json", "views.json", "fleet
 DB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\.sqlite(?:3)?")
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_CONFIG_BYTES = 64 * 1024 * 1024
-MAX_BACKUP_BYTES = 512 * 1024 ** 3
+MAX_BACKUP_BYTES = 128 * 1024 ** 3
 MAX_ENTRIES = 200_000
 DICTIONARY_NAME = re.compile(r'[a-f0-9]{64}\.json\.xz')
-ACTIVE_JOB_STATES = frozenset(("queued", "pending", "waiting", "transferring", "downloading", "verifying", "importing"))
+ACTIVE_JOB_STATES = frozenset(("queued", "retrying", "pending", "waiting", "transferring", "downloading", "verifying", "importing"))
 SPACE_RESERVE = 16 * 1024 * 1024
 
 
@@ -60,6 +61,7 @@ def copy_database(source, destination):
     writer = sqlite3.connect(destination)
     try:
         reader.backup(writer, pages=256)
+        make_database_portable(writer)
         if writer.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise CorruptLibraryStateError("La sauvegarde SQLite n’a pas passé le contrôle d’intégrité.")
         version = writer.execute("PRAGMA user_version").fetchone()[0]
@@ -68,6 +70,153 @@ def copy_database(source, destination):
     finally:
         writer.close()
         reader.close()
+
+
+def make_database_portable(db):
+    if db.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
+        raise ValueError('Impossible de préparer une image SQLite autonome.')
+
+
+GCS_QUEUE = 'gcs-queue.sqlite'
+USB_QUEUE = 'usb-collection.json'
+GCS_CONFIGS = ('gcs-collection.json', 'gcs-settings.json')
+JOB_STATES = ACTIVE_JOB_STATES | {'complete', 'downloaded', 'failed', 'stopped', 'interrupted'}
+SHA256 = re.compile(r'[a-f0-9]{64}')
+
+
+def matches_fields(value, required, optional=None):
+    if not isinstance(value, dict):
+        return False
+
+    def matches(item, kind):
+        if kind == 'date':
+            return type(item) in (float, int) and abs(item) < 1e15
+        if kind is int:
+            return type(item) is int and -(2 ** 63) <= item < 2 ** 63
+        return type(item) is kind
+
+    return (all(matches(value.get(key), kind) for key, kind in required.items())
+            and all(value.get(key) is None or matches(value[key], kind) for key, kind in (optional or {}).items()))
+
+
+def validate_job(job, usb):
+    common = {'id': str, 'state': str, 'destination': str}
+    optional = {'clientID': str, 'localPath': str, 'sha256': str, 'error': str}
+    if usb:
+        valid = (matches_fields(job, common | {'bytes': int}, optional | {'analysisPending': bool})
+                 and matches_fields(job.get('device'), {'identity': str, 'label': str, 'systemID': int, 'componentID': int})
+                 and matches_fields(job.get('log'), {'id': int, 'timeUTC': int, 'size': int}))
+        size = job['log']['size'] if valid else 0
+        completed = job['bytes'] if valid else 0
+    else:
+        valid = matches_fields(job, common | {'host': str, 'droneUUID': str, 'remotePath': str,
+                                            'size': int, 'completedBytes': int},
+                               optional | {'batchID': str, 'originalHost': str, 'manualPriority': bool, 'attempts': int,
+                                           'nextRetryAt': 'date', 'remoteBusyUntil': 'date', 'phase': str,
+                                           'phaseBytes': int, 'phaseTotal': int})
+        size = job['size'] if valid else 0
+        completed = job['completedBytes'] if valid else 0
+    if (not valid or not job['id'] or not job['destination'] or job['state'] not in JOB_STATES
+            or not 0 <= completed <= size
+            or (job.get('localPath') is not None and not Path(job['localPath']).is_absolute())
+            or (job.get('sha256') is not None and not SHA256.fullmatch(job['sha256']))):
+        raise CorruptLibraryStateError('Job de collecte illisible dans la sauvegarde.')
+
+
+def validate_config(name, value):
+    if not isinstance(value, dict) or type(value.get('schemaVersion', 1)) is not int or value.get('schemaVersion', 1) != 1:
+        raise ValueError('Version de configuration non prise en charge : ' + name)
+    if name not in (*GCS_CONFIGS, USB_QUEUE):
+        return
+    if value.get('schemaVersion') != 1 or not isinstance(value.get('queue'), list):
+        raise CorruptLibraryStateError('File de collecte illisible : ' + name)
+    usb = name == USB_QUEUE
+    if not usb:
+        lists = ('allowedUUIDs', 'expectedInventoryUUIDs', 'completedInventoryUUIDs', 'cachedFileIdentities')
+        if (not matches_fields(value, {'host': str, 'downloadDirectory': str, 'autoImport': bool, 'reconnect': bool,
+                                       'allowedUUIDs': list},
+                               {'collectionClientID': str, 'currentBatchID': str, 'concurrentDownloads': int,
+                                'retryLimit': int, 'cachedFileCount': int, 'destinationPreviewFileCount': int,
+                                'inventoryBusyUntil': dict, 'inventoryFailures': dict, 'queuePaused': bool, 'requireAuthenticatedPeer': bool,
+                                **{key: list for key in lists}, 'queueStorageVersion': int})
+                or value.get('queueStorageVersion') not in (None, 1)
+                or any(not all(isinstance(item, str) for item in (value.get(key) or [])) for key in lists)
+                or any(not matches_fields({'date': item}, {'date': 'date'}) for item in (value.get('inventoryBusyUntil') or {}).values())
+                or any(not isinstance(item, str) for item in (value.get('inventoryFailures') or {}).values())):
+            raise CorruptLibraryStateError('Réglages GCS illisibles dans la sauvegarde.')
+    ids = set()
+    for job in value['queue']:
+        validate_job(job, usb)
+        if job['id'] in ids:
+            raise CorruptLibraryStateError('Identifiant de job de collecte en double.')
+        ids.add(job['id'])
+
+
+def gcs_rows(db):
+    try:
+        if db.execute('PRAGMA user_version').fetchone()[0] != 1:
+            raise CorruptLibraryStateError('Version de file SQLite GCS non prise en charge.')
+        db.execute('SELECT key,value FROM metadata LIMIT 0')
+        db.execute('SELECT batch_id,identity FROM batch_cache LIMIT 0')
+        query = ('SELECT position,id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,'
+                 'remote_busy_until,payload FROM transfers ORDER BY position')
+        seen = set()
+        for position, *fields, raw in db.execute(query):
+            job = json.loads(raw)
+            validate_job(job, usb=False)
+            if job['id'] in seen:
+                raise CorruptLibraryStateError('Identifiant SQLite GCS en double.')
+            seen.add(job['id'])
+            keys = ('id', 'state', 'batchID', 'droneUUID', 'remotePath', 'destination', 'size', 'completedBytes')
+            due = job.get('remoteBusyUntil')
+            due = due + 978307200 if due is not None else None  # Swift Date epoch to Unix.
+            if fields[1] == 'interrupted' and job['state'] in ACTIVE_JOB_STATES:
+                # Earlier restores updated SQL alone. They can still be backed up.
+                job['state'] = 'interrupted'
+            if [job.get(key) for key in keys] != fields[:-1] or due != fields[-1]:
+                raise CorruptLibraryStateError('Colonnes et payload incompatibles dans la file SQLite GCS.')
+            yield position, job
+    except (TypeError, sqlite3.DatabaseError) as error:
+        raise CorruptLibraryStateError('Schéma de file SQLite GCS incompatible.') from error
+
+
+def collection_sources(root, sources, *, capture=None):
+    capture = capture or root
+    indexed = {source['logID']: source for source in sources}
+
+    def add(job, size):
+        identity, path = job.get('sha256'), job.get('localPath')
+        if not (identity and path and SHA256.fullmatch(identity) and size > 0):
+            return
+        if job.get('completedBytes', job.get('bytes')) != size:
+            return
+        local = Path(path)
+        # Restored archives can be re-backed-up even after the collection root
+        # is offline. Other references must belong to this job's destination.
+        managed = local.parent.parent == root and re.fullmatch(r'restored-ulogs-[a-f0-9]{32}', local.parent.name)
+        if not (managed or local.is_relative_to(Path(job['destination']))) or local.suffix.lower() != '.ulg':
+            return
+        source = indexed.setdefault(identity, {'logID': identity, 'paths': [], 'archivePath': None,
+                                               'state': 'referenced', 'collectionOnly': True})
+        if path not in source['paths']:
+            source['paths'].append(path)
+        source.setdefault('_collectionSizes', {})[path] = size
+
+    for name in (*GCS_CONFIGS, USB_QUEUE):
+        path = capture / name
+        if path.is_file() and not path.is_symlink():
+            require_local_source(path)
+            value = json.loads(path.read_bytes())
+            validate_config(name, value)
+            for job in value['queue']:
+                add(job, job['log']['size'] if name == USB_QUEUE else job['size'])
+    queue = capture / GCS_QUEUE
+    if queue.is_file() and not queue.is_symlink():
+        require_local_source(queue)
+        with contextlib.closing(sqlite3.connect(queue.as_uri() + '?mode=ro', uri=True)) as db:
+            for _, job in gcs_rows(db):
+                add(job, job['size'])
+    return sorted(indexed.values(), key=lambda source: source['logID'])
 
 
 def source_manifest(database):
@@ -92,9 +241,37 @@ def source_manifest(database):
         db.close()
 
 
+def backup_destination(path):
+    path = Path(path).expanduser().absolute()
+    if path.is_symlink() or path.suffix.casefold() == '.ulg':
+        raise ValueError('Le chemin de sortie remplacerait une donnée protégée.')
+    # Resolve the parent only. Replacing a directory entry must never follow
+    # a link in the final component.
+    return path.parent.resolve() / path.name
+
+
+def require_replaceable_backup(path):
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ValueError('La sauvegarde peut uniquement remplacer un ZIP ordinaire.')
+    require_local_source(path, metadata)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        current = os.fstat(stream.fileno())
+        if ((current.st_dev, stat_signature(current)) != (metadata.st_dev, stat_signature(metadata))
+                or stream.read(4) not in (b'PK\x03\x04', b'PK\x05\x06') or not zipfile.is_zipfile(stream)):
+            raise ValueError('La sauvegarde peut uniquement remplacer un ZIP ordinaire.')
+
+
 def backup(library, destination, include_ulog=False):
     """Capture under caller's quiescence; publish only a fully validated ZIP."""
-    root, destination = Path(library).resolve(), Path(destination).resolve()
+    root, destination = Path(library).resolve(), backup_destination(destination)
+    from output_paths import validate_outputs
+    validate_outputs((destination,), library=root, copy_sources=True)
+    require_replaceable_backup(destination)
     if not root.is_dir():
         raise ValueError("Le dossier de bibliothèque est introuvable.")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -118,8 +295,7 @@ def backup(library, destination, include_ulog=False):
                     raise ValueError("Configuration trop volumineuse pour une sauvegarde sûre : " + name)
                 raw = source.read_bytes()
                 value = json.loads(raw)
-                if not isinstance(value, dict) or value.get("schemaVersion", 1) != 1:
-                    raise ValueError("Version de configuration non prise en charge : " + name)
+                validate_config(name, value)
                 (staging / "state" / name).write_bytes(raw)
         dictionaries = root / 'event-dictionaries'
         if dictionaries.is_symlink():
@@ -140,15 +316,18 @@ def backup(library, destination, include_ulog=False):
                 (staging / 'event-dictionaries' / source.name).write_bytes(payload)
         sources = source_manifest(staging / "state" / "library.sqlite")
         if include_ulog:
+            sources = collection_sources(root, sources, capture=staging / "state")
             (staging / "ulogs").mkdir()
             for source in sources:
                 copied = False
+                sizes = source.pop("_collectionSizes", {})
                 for path_string in source["paths"]:
                     path = Path(path_string)
                     target = staging / "ulogs" / (source["logID"] + ".ulg")
                     try:
                         before = require_local_source(path)
-                        if not stat.S_ISREG(before.st_mode):
+                        if (not stat.S_ISREG(before.st_mode) or path.is_symlink()
+                                or (path_string in sizes and before.st_size != sizes[path_string])):
                             continue
                         shutil.copyfile(path, target)
                         after = path.stat()
@@ -170,13 +349,17 @@ def backup(library, destination, include_ulog=False):
                     source["state"] = "unavailable"
         entries = []
         for path in sorted(staging.rglob("*")):
-            if path.is_file():
-                entries.append({"name": path.relative_to(staging).as_posix(), "sizeBytes": path.stat().st_size, "sha256": digest(path)})
+            name = path.relative_to(staging).as_posix()
+            # macOS can materialize AppleDouble sidecars on FAT/exFAT.
+            # Only managed data belongs in the manifest and in the ZIP.
+            if safe_entry(name) and path.is_file():
+                entries.append({"name": name, "sizeBytes": path.stat().st_size, "sha256": digest(path)})
         manifest = {"backupVersion": BACKUP_VERSION, "createdAt": now(), "includeUlog": bool(include_ulog),
                     "databaseVersions": versions, "files": entries, "sources": sources,
                     "missingSourceCount": sum(source["state"] == "unavailable" for source in sources)}
         atomic_json(staging / "manifest.json", manifest)
         archive_path = staging / "backup.zip"
+        archive_path.touch(mode=0o600, exist_ok=False)
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             archive.write(staging / "manifest.json", "manifest.json")
             for entry in entries:
@@ -186,11 +369,22 @@ def backup(library, destination, include_ulog=False):
         # of allocating a second full database copy beside every large backup.
         inspection = inspect_backup(archive_path, _database_files={name: staging / 'state' / name for name in versions})
         with archive_path.open("rb") as stream:
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except OSError as error:
+                if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise
+            private_stage = stat.S_IMODE(os.fstat(stream.fileno()).st_mode) == 0o600
             os.fsync(stream.fileno())
+        require_replaceable_backup(destination)
         os.replace(archive_path, destination)
-        history_warning = record_verified_backup(root, destination, manifest)
+        private_result = stat.S_IMODE(destination.lstat().st_mode) == 0o600
+        warnings = [record_verified_backup(root, destination, manifest)]
+        if not (private_stage and private_result):
+            warnings.append("Le volume ne garantit pas les permissions privées (0600) de la sauvegarde.")
+        history_warning = ' '.join(filter(None, warnings)) or None
         return {"backupVersion": BACKUP_VERSION, "path": str(destination), "sha256": digest(destination),
-                "sizeBytes": destination.stat().st_size, "logCount": len(sources),
+                "sizeBytes": destination.stat().st_size, "logCount": sum(not source.get("collectionOnly") for source in sources),
                 "archivedLogCount": sum(source["state"] == "archived" for source in sources),
                 "missingSourceCount": manifest["missingSourceCount"], "inspection": inspection, 'preflight': preflight,
                 'historyWarning': history_warning}
@@ -227,7 +421,7 @@ def backup_preflight(library, destination, include_ulog=False):
             if path.is_file() and not path.is_symlink() and DICTIONARY_NAME.fullmatch(path.name):
                 state_bytes += path.stat().st_size
                 entries += 1
-    sources = source_manifest(root / 'library.sqlite') if include_ulog else []
+    sources = collection_sources(root, source_manifest(root / 'library.sqlite')) if include_ulog else []
     source_bytes, missing = 0, 0
     for source in sources:
         sizes = []
@@ -269,13 +463,17 @@ def safe_entry(name):
     return re.fullmatch(r"[a-f0-9]{64}\.ulg", parts[1]) is not None
 
 
-def validated_manifest(archive):
+def validated_manifest(archive, *, extraction_root=None):
     infos = archive.infolist()
     names = [info.filename for info in infos]
     if len(infos) > MAX_ENTRIES or len(names) != len(set(names)) or names.count("manifest.json") != 1:
         raise ValueError("Archive de sauvegarde invalide : doublons, manifeste absent ou trop de fichiers.")
     if sum(info.file_size for info in infos) > MAX_BACKUP_BYTES:
         raise ValueError("La taille décompressée de la sauvegarde dépasse la limite.")
+    if extraction_root is not None:
+        required = sum(info.file_size + 4096 for info in infos)
+        if shutil.disk_usage(extraction_root).free < required:
+            raise ValueError(f'Espace insuffisant pour préparer la restauration : {required} octets nécessaires.')
     for info in infos:
         mode = info.external_attr >> 16
         if info.flag_bits & 1 or stat.S_ISLNK(mode) or info.is_dir() or (info.filename != "manifest.json" and not safe_entry(info.filename)):
@@ -295,6 +493,8 @@ def validated_manifest(archive):
         size = entry.get("sizeBytes")
         if not isinstance(size, int) or isinstance(size, bool) or size < 0 or not re.fullmatch(r"[a-f0-9]{64}", str(entry.get("sha256", ""))):
             raise ValueError("Taille ou empreinte invalide dans le manifeste.")
+        if entry['name'].startswith('state/') and PurePosixPath(entry['name']).name in CONFIG_NAMES and size > MAX_CONFIG_BYTES:
+            raise ValueError('Configuration de sauvegarde trop volumineuse.')
         if entry['name'].startswith('event-dictionaries/') and (size > 4 * 1024 * 1024 or entry['sha256'] != PurePosixPath(entry['name']).name[:64]):
             raise ValueError('Dictionnaire sauvegardé hors budget ou incohérent.')
         indexed[entry["name"]] = entry
@@ -351,7 +551,7 @@ def inspect_backup(path, *, _database_files=None):
                         target = Path(temporary) / filename
                         with archive.open(name) as source, target.open("xb") as destination:
                             shutil.copyfileobj(source, destination, length=1024 * 1024)
-                    db = sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)
+                    db = sqlite3.connect(target.as_uri() + "?mode=ro&immutable=1", uri=True)
                     try:
                         version = db.execute("PRAGMA user_version").fetchone()[0]
                         if version not in (0, 1) or versions.get(filename) != version:
@@ -361,14 +561,18 @@ def inspect_backup(path, *, _database_files=None):
                         if filename == 'library.sqlite':
                             import analyzer
                             analyzer.validate_analysis_revisions(db)
+                        if filename == GCS_QUEUE:
+                            for _ in gcs_rows(db):
+                                pass
                     finally:
                         db.close()
                 elif name.startswith("state/") and filename in CONFIG_NAMES:
                     if entry["sizeBytes"] > MAX_CONFIG_BYTES:
                         raise ValueError("Configuration de sauvegarde trop volumineuse.")
                     value = json.loads(archive.read(name))
-                    if not isinstance(value, dict) or value.get("schemaVersion", 1) != 1:
-                        raise ValueError("Version de configuration sauvegardée non prise en charge.")
+                    validate_config(filename, value)
+                    if filename in GCS_CONFIGS and value.get("queueStorageVersion") and GCS_QUEUE not in versions:
+                        raise CorruptLibraryStateError("La file SQLite GCS déclarée est absente.")
                 elif name.startswith('event-dictionaries/'):
                     from px4_events import _definitions, MAX_ARTIFACT_BYTES
                     if entry['sizeBytes'] > MAX_ARTIFACT_BYTES or entry['sha256'] != filename[:64]:
@@ -379,22 +583,37 @@ def inspect_backup(path, *, _database_files=None):
                     _definitions(payload)
     return {"backupVersion": manifest["backupVersion"], "createdAt": manifest.get("createdAt", ""),
             "databaseVersions": manifest.get("databaseVersions", {}), "fileCount": len(manifest["files"]),
-            "logCount": len(manifest.get("sources", [])), "includeUlog": bool(manifest.get("includeUlog")),
+            "logCount": sum(not source.get("collectionOnly") for source in manifest.get("sources", [])), "includeUlog": bool(manifest.get("includeUlog")),
             "missingSourceCount": manifest.get("missingSourceCount", 0),
             "uncompressedBytes": sum(entry["sizeBytes"] for entry in manifest["files"])}
 
 
 def prepare_restored_state(staging, manifest, root, archive_directory):
-    for config in (staging / "state").glob("*.json"):
+    archived_sizes = {entry['name']: entry['sizeBytes'] for entry in manifest['files']}
+    archived = {source['logID']: source['archivePath'] for source in manifest.get('sources', []) if source.get('archivePath')}
+
+    def restore_job(job, size, usb=False):
+        if usb and job['state'] == 'importing' and job.get('localPath') and job.get('sha256'):
+            job.setdefault('analysisPending', True)
+        if job['state'] in ACTIVE_JOB_STATES:
+            job.update(state="interrupted", error="Restauration : attendre une reprise explicite.")
+        member = archived.get(job.get('sha256'))
+        if job.get('localPath') and member and archived_sizes[member] == size:
+            job['localPath'] = str(root / archive_directory / PurePosixPath(member).name)
+
+    for name in sorted(CONFIG_NAMES):
+        config = staging / "state" / name
+        if not config.is_file():
+            continue
         value = json.loads(config.read_bytes())
-        if not isinstance(value, dict) or value.get("schemaVersion", 1) != 1:
-            raise ValueError("Version de configuration restaurée non prise en charge.")
-        if config.name in ("gcs-collection.json", "gcs-settings.json", "usb-collection.json"):
+        validate_config(config.name, value)
+        if config.name in (*GCS_CONFIGS, USB_QUEUE):
+            if config.name in GCS_CONFIGS and value.get('queueStorageVersion') and not (staging / 'state' / GCS_QUEUE).is_file():
+                raise CorruptLibraryStateError('La file SQLite GCS déclarée est absente.')
             value["reconnect"] = False
             value["queuePaused"] = True
             for job in value.get("queue", []):
-                if job.get("state") in ACTIVE_JOB_STATES:
-                    job.update(state="interrupted", error="Restauration : attendre un nouvel inventaire avant reprise.")
+                restore_job(job, job["log"]["size"] if config.name == USB_QUEUE else job["size"], usb=config.name == USB_QUEUE)
             atomic_json(config, value)
     for database in (staging / "state").iterdir():
         if not DB_NAME.fullmatch(database.name):
@@ -412,14 +631,19 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if database.name == "library.sqlite" and {"logs", "sources", "files"}.issubset(tables):
                 for source in manifest.get("sources", []):
-                    if source.get("archivePath"):
+                    if source.get("archivePath") and db.execute("SELECT 1 FROM logs WHERE id=?", (source["logID"],)).fetchone():
                         staged = staging / source["archivePath"]
                         final = root / archive_directory / staged.name
                         attributes = staged.stat()
                         db.execute("INSERT OR IGNORE INTO sources(log_id,path) VALUES(?,?)", (source["logID"], str(final)))
                         db.execute("INSERT OR REPLACE INTO files(path,size,mtime_ns,ctime_ns,inode,log_id) VALUES(?,?,?,?,?,?)",
                                    (str(final), attributes.st_size, attributes.st_mtime_ns, attributes.st_ctime_ns, attributes.st_ino, source["logID"]))
-            for table in ("jobs", "gcs_jobs", "collection_jobs", "transfers"):
+            if database.name == GCS_QUEUE:
+                for position, job in gcs_rows(db):
+                    restore_job(job, job['size'])
+                    db.execute('UPDATE transfers SET state=?,payload=? WHERE position=?',
+                               (job['state'], json.dumps(job, ensure_ascii=False).encode(), position))
+            for table in (() if database.name == GCS_QUEUE else ("jobs", "gcs_jobs", "collection_jobs", "transfers")):
                 if table in tables and "state" in {row[1] for row in db.execute('PRAGMA table_info("' + table + '")')}:
                     states = sorted(ACTIVE_JOB_STATES)
                     db.execute('UPDATE "' + table + '" SET state=? WHERE state IN (' + ','.join('?' for _ in states) + ')', ("interrupted", *states))
@@ -427,7 +651,7 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
             if database.name == 'library.sqlite' and {'logs', 'sources', 'flight_details'}.issubset(tables):
                 import library_repository
                 library_repository.initialize(db)
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            make_database_portable(db)
         finally:
             db.close()
 
@@ -544,7 +768,7 @@ def restore(archive_path, library):
     with tempfile.TemporaryDirectory(prefix=".restore-staging-", dir=root) as temporary:
         staging = Path(temporary)
         with zipfile.ZipFile(archive_path) as archive:
-            manifest = validated_manifest(archive)
+            manifest = validated_manifest(archive, extraction_root=root)
             for entry in manifest["files"]:
                 target = staging / entry["name"]
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -555,7 +779,8 @@ def restore(archive_path, library):
         managed = set(database_names(root)) | {name for name in CONFIG_NAMES if (root / name).exists()}
         if (root / 'event-dictionaries').exists():
             managed.add('event-dictionaries')
-        incoming = {path.name for path in (staging / "state").iterdir() if path.is_file()}
+        incoming = {PurePosixPath(entry["name"]).name for entry in manifest["files"]
+                    if entry["name"].startswith("state/")}
         for name in set(managed) | incoming:
             if (root / name).is_symlink():
                 raise ValueError("Fichier de bibliothèque lié symboliquement ; restauration refusée.")
@@ -617,7 +842,7 @@ def restore(archive_path, library):
             raise
         history_warning = record_verified_backup(root, archive_path, manifest)
         return {"restoreVersion": 1, "recoveryDirectory": str(recovery), 'historyWarning': history_warning,
-                "fileCount": len(incoming), "logCount": len(manifest.get("sources", [])),
+                "fileCount": len(incoming), "logCount": sum(not source.get("collectionOnly") for source in manifest.get("sources", [])),
                 "archivedLogCount": sum(bool(source.get("archivePath")) for source in manifest.get("sources", [])),
                 "missingSourceCount": manifest.get("missingSourceCount", 0), "jobsRestoredActive": False}
 

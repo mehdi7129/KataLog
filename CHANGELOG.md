@@ -6,6 +6,13 @@ Version publiée : **0.9.0**, build **28**, le **14 novembre 2026**.
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
+## 0.9.1
+
+- Distribution native Apple Silicon pour macOS 15 et versions ultérieures.
+- Sauvegarde des copies GCS et USB vérifiées, reprise des files après restauration et reprise locale des analyses USB.
+- Contrôles d’intégrité avant import, permissions privées pour les exports et durcissement de la distribution.
+- Sélection du client des prochaines demandes pendant la collecte et traitement plus rapide des grandes files.
+
 ## 0.9.0 — 2026-11-14
 
 - Collecte USB direct depuis un contrôleur PX4 : sélection des logs, téléchargement MAVLink, vérification d’identité et d’intégrité, import automatique optionnel.

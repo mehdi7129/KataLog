@@ -15,14 +15,13 @@ export KATALOG_ENGINE_BUILD_DIR="$smoke_root/engine"
 export KATALOG_BUILD_DIR="$smoke_root/swift"
 export KATALOG_DIST_DIR="$smoke_root/dist"
 export KATALOG_SIGN_IDENTITY='-'
-export KATALOG_VERSION='0.9.0'
-export KATALOG_BUILD_NUMBER='28'
+export KATALOG_VERSION='0.9.1'
+export KATALOG_BUILD_NUMBER='29'
 export KATALOG_UPDATE_CHANNEL="${KATALOG_SMOKE_UPDATE_CHANNEL:-disabled}"
 export KATALOG_UPDATE_FEED_URL=''
 export KATALOG_UPDATE_PUBLIC_KEY=''
 if [[ "$KATALOG_UPDATE_CHANNEL" == stable ]]; then
     feed_folder='stable'
-    if [[ "$KATALOG_ARCH" == x86_64 ]]; then feed_folder='stable-intel'; fi
     export KATALOG_UPDATE_FEED_URL="https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/$feed_folder/appcast.xml"
     export KATALOG_UPDATE_PUBLIC_KEY="$(cat "$project_dir/updates/stable/public-key.txt")"
 fi
@@ -38,6 +37,7 @@ export_dir="${KATALOG_SMOKE_EXPORT_DIR:-$project_dir/reports/candidate}"
 mkdir -p "$export_dir"
 cp "$KATALOG_DIST_DIR/KataLog-$KATALOG_VERSION-macOS-$KATALOG_ARCH.zip" "$export_dir/"
 cp "$smoke_root/usb-bundle-proof.json" "$export_dir/usb-bundle.json"
+python3 tools/bundle_provenance.py "$app_path" "$export_dir/KataLog-build-content.json"
 python3 - "$report_path" "$platform_version" "$export_dir" <<'PY'
 import hashlib, json, os, pathlib, subprocess, sys
 path = pathlib.Path(sys.argv[1])

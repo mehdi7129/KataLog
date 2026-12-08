@@ -43,6 +43,7 @@ class BuildInvocationIsolationTests(unittest.TestCase):
         fixture = BuildFixture(self)
         project = fixture.project('B')
         shutil.copyfile(ROOT / 'tools/package-smoke.sh', project / 'tools/package-smoke.sh')
+        shutil.copyfile(ROOT / 'tools/bundle_provenance.py', project / 'tools/bundle_provenance.py')
         (project / 'updates/stable').mkdir(parents=True)
         shutil.copyfile(ROOT / 'updates/stable/public-key.txt', project / 'updates/stable/public-key.txt')
         # A real temporary commit lets the provenance check exercise Git, too.
@@ -82,6 +83,8 @@ class BuildInvocationIsolationTests(unittest.TestCase):
         import hashlib
         self.assertEqual(provenance['commit'], subprocess.check_output(['git', '-C', str(project), 'rev-parse', 'HEAD'], text=True).strip())
         self.assertEqual(provenance['sha256'], hashlib.sha256((candidate / provenance['archive']).read_bytes()).hexdigest())
+        manifest = json.loads((candidate / 'KataLog-build-content.json').read_text())
+        self.assertEqual(manifest['payload']['Contents/MacOS/KataLog'][1], ['file', hashlib.sha256(b'B').hexdigest()])
         self.assertTrue((candidate / 'usb-bundle.json').is_file())
         import plistlib
         return report, plistlib.loads((app / 'Contents/Info.plist').read_bytes())

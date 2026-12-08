@@ -511,23 +511,105 @@ else:
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("trace.jsonl").path))
     }
 
+    func testVerifiedHashMismatchCannotCompleteJobUsingAnOlderAnalysisFromAnotherClient() async throws {
+        let (store, root) = try fixture(mode: "manual", configure: false)
+        let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let engine = sourceRoot.appendingPathComponent("Sources/KataLog/Resources/analyzer.py")
+        let log = root.appendingPathComponent("original.ulg")
+        let replacement = root.appendingPathComponent("replacement-fixture")
+        let generator = Process()
+        generator.executableURL = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["KATALOG_TEST_PYTHON"]))
+        generator.arguments = ["-B", "-c", """
+            import sys
+            from pathlib import Path
+            sys.path.insert(0,sys.argv[1])
+            from fixture_ulog import synthetic_ulog
+            Path(sys.argv[2]).write_bytes(synthetic_ulog(drone_name='Original',samples=3))
+            Path(sys.argv[3]).write_bytes(synthetic_ulog(drone_name='Replacement',samples=3))
+            """, sourceRoot.appendingPathComponent("Tests").path, log.path, replacement.path]
+        try generator.run(); generator.waitUntilExit()
+        XCTAssertEqual(generator.terminationStatus, 0)
+        let expected = SHA256.hash(data: try Data(contentsOf: log)).map { String(format: "%02x", $0) }.joined()
+        let collector = root.appendingPathComponent("collector.py")
+        var script = try String(contentsOf: collector, encoding: .utf8)
+        script = script.replacingOccurrences(of: "local.write_bytes(key.encode().ljust(64,b'x'))", with: """
+        local=pathlib.Path(arg('--destination'))/'collected.ulg'
+            local.write_bytes((root/'replacement-fixture').read_bytes())
+        """)
+        let downloaded = "emit('downloaded',uuid=u,path=p,bytes=64,localPath=str(local),sha256="
+        script = script.replacingOccurrences(of: downloaded + "hashlib.sha256(local.read_bytes()).hexdigest())",
+            with: downloaded + "'\(expected)')")
+        try script.write(to: collector, atomically: true, encoding: .utf8)
+        try Data().write(to: root.appendingPathComponent("release-downloads"))
+        let library = LibraryStore(storageDirectory: root, engine: engine, pagedNavigation: true)
+        addTeardownBlock { @MainActor in
+            defer { try? FileManager.default.removeItem(at: root) }
+            library.prepareForTermination()
+            // The application drains admitted library work before closing GCS.
+            let deadline = Date().addingTimeInterval(6)
+            while library.hasActiveWork || store.isMaintenanceBlocked {
+                guard Date() < deadline else { XCTFail("Library work did not finish during teardown"); return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try await store.finishTermination()
+        }
+        try await waitUntil { library.commandCapabilities.canMaintain() }
+        let alpha = try await library.clients.create(name: "Alpha")
+        let beta = try await library.clients.create(name: "Bêta")
+        _ = try await library.importCollectedFolder(log, expectedLogID: expected, clientID: alpha.id)
+        try await waitUntil { !library.isQuerying && !library.isMaintainingLibrary }
+        store.attach(library: library)
+        store.host = "127.0.0.1"; store.autoImport = true
+        store.setAllowed(uuid: first, allowed: true)
+        store.chooseCollectionClient(beta.id)
+        store.connect()
+        try await waitUntil { store.canCollectAll }
+        await store.selectDrone(first)
+        try await waitUntil { !store.isInventoryBusy && !store.files.isEmpty }
+        store.selectedFileIDs = [try XCTUnwrap(store.files.first?.id)]
+        store.enqueueSelected()
+        try await waitUntil { store.queue.first?.state == "failed" && !store.isBusy && !store.isMaintenanceBlocked }
+        try await store.waitForPersistence()
+        let repository = try GCSQueueRepository(url: root.appendingPathComponent("gcs-queue.sqlite"), readOnly: true)
+        let saved = try XCTUnwrap(repository.retryableTransfers().first)
+        XCTAssertEqual(saved.state, "failed")
+        XCTAssertEqual(saved.clientID, beta.id)
+        XCTAssertTrue(saved.error?.contains("SHA-256") == true, saved.error ?? "")
+        let snapshot = try await AnalysisService.snapshot(database: library.databaseURL, engine: engine, readOnly: true)
+        XCTAssertEqual(snapshot.logs.map(\.id), [expected])
+        XCTAssertEqual(snapshot.logs.first?.clientID, alpha.id)
+    }
+
     func testCanAddAnotherDroneWhileDownloadingWithoutDuplicateSources() async throws {
-        let (store, root) = try fixture(mode: "manual")
+        let (store, root) = try fixture(mode: "phases-gated")
         addTeardownBlock { @MainActor in
             try await store.finishTermination()
             try? FileManager.default.removeItem(at: root)
         }
-        try await waitUntil { store.canCollectAll }
+        let library = LibraryStore(storageDirectory: root)
+        let alpha = try await library.clients.create(name: "Alpha")
+        let beta = try await library.clients.create(name: "Bêta")
+        store.attach(library: library)
+        // Attachment reloads client profiles and reconciles persisted jobs.
+        // Wait for that gate before performing actions the UI would disable.
+        try await waitUntil { library.clients.hasLoaded && !library.clients.isLoading && store.canCollectAll }
+        XCTAssertNil(library.clients.errorMessage)
+        store.chooseCollectionClient(alpha.id)
+        XCTAssertEqual(store.collectionClientID, alpha.id)
         await store.selectDrone(first)
         try await waitUntil { !store.isInventoryBusy && store.files.count == 2 }
         let path = try XCTUnwrap(store.files.first?.id)
-        store.selectedFileIDs = [path]; store.enqueueSelected()
+        store.selectedFileIDs = [path]
+        XCTAssertTrue(store.canEnqueueSelected, store.errorMessage ?? "The first selection must be ready to queue.")
+        store.enqueueSelected()
         try await waitUntil { store.activeTransferCount == 1 }
         let firstID = try XCTUnwrap(store.queue.first?.id)
         let batch = try XCTUnwrap(store.queue.first?.batchID)
         do { try await store.setDownloadDirectory(root); XCTFail("Destination change must remain blocked during a transfer.") }
         catch {}
 
+        store.chooseCollectionClient(beta.id)
+        XCTAssertEqual(store.collectionClientID, beta.id)
         await store.selectDrone(second)
         XCTAssertEqual(store.selectedUUID, second)
         try await waitUntil { !store.isInventoryBusy && store.files.count == 2 }
@@ -541,12 +623,19 @@ else:
         XCTAssertEqual(Set(store.queue.map(\.remotePath)), [path])
         XCTAssertEqual(Set(store.queue.compactMap(\.batchID)), [batch])
         XCTAssertEqual(store.queue.first?.id, firstID)
-        try Data().write(to: root.appendingPathComponent("release-downloads"))
+        for uuid in [first, second] {
+            for phase in ["drone", "http", "complete"] {
+                try Data().write(to: root.appendingPathComponent("\(phase)-\(uuid)"))
+            }
+        }
         try await waitUntil { !store.isBusy && store.queue.allSatisfy(\.isSuccessful) }
         try await store.waitForPersistence()
         let restored = GCSStore(storageDirectory: root)
+        XCTAssertEqual(restored.collectionClientID, beta.id)
         XCTAssertEqual(Set(restored.queue.map(\.droneUUID)), [first, second])
         XCTAssertTrue(restored.queue.allSatisfy { $0.destination == store.downloadDirectory.path })
+        XCTAssertEqual(restored.queue.first(where: { $0.droneUUID == first })?.clientID, alpha.id)
+        XCTAssertEqual(restored.queue.first(where: { $0.droneUUID == second })?.clientID, beta.id)
     }
 
     func testRefreshWaitsForSameDroneWorkerBeforeTransferStartedArrives() async throws {
@@ -831,6 +920,77 @@ else:
         XCTAssertFalse(store.isConnected)
         XCTAssertFalse(store.isConnecting)
         XCTAssertFalse(library.hasExternalActivity())
+    }
+
+    func testRestoredSQLiteRetryRequeuesWholeHistoryAfterAnExplicitAction() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("katalog-queue-restore-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let engine = sourceRoot.appendingPathComponent("Sources/KataLog/Resources/analyzer.py")
+        let folder = root.appendingPathComponent("collection").path
+        let date = Date(timeIntervalSinceNow: 1_000), client = "synthetic-client"
+        let jobs = (0..<251).map { index in
+            var job = GCSTransfer(droneUUID: index.isMultiple(of: 2) ? first : second,
+                remotePath: "/fs/microsd/log/fixture/\(index).ulg", size: 64, host: "127.0.0.1", destination: folder)
+            job.clientID = client
+            if index.isMultiple(of: 2) { job.state = "retrying"; job.nextRetryAt = date; job.attemptCount = 2 }
+            return job
+        }
+        let fileName = "gcs-queue.sqlite"
+        let sourceLibrary = LibraryStore(storageDirectory: source, engine: engine)
+        do {
+            let repository = try GCSQueueRepository(url: source.appendingPathComponent(fileName))
+            try repository.migrateLegacy(jobs)
+        }
+        var state = GCSCollectionState(downloadDirectory: folder)
+        state.allowedUUIDs = [first, second]; state.host = "127.0.0.1"; state.queueStorageVersion = 1
+        state.reconnect = true
+        try JSONEncoder().encode(state).write(to: source.appendingPathComponent("gcs-settings.json"))
+        let archive = root.appendingPathComponent("backup.zip")
+        _ = try await sourceLibrary.backup(to: archive, includeULog: false)
+        let targetLibrary = LibraryStore(storageDirectory: target, engine: engine)
+        _ = try await targetLibrary.restore(from: archive)
+        let queueURL = target.appendingPathComponent(fileName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queueURL.path + "-wal"))
+        let repository = try GCSQueueRepository(url: queueURL, readOnly: true)
+        XCTAssertEqual(try repository.retryableTransfers().count, jobs.count)
+        let store = GCSStore(storageDirectory: target)
+        XCTAssertTrue(store.isQueuePaused)
+        XCTAssertFalse(store.isConnected)
+        await store.retryFailed()
+        try await store.waitForPersistence()
+        let reopened = try GCSQueueRepository(url: queueURL, readOnly: true)
+        let saved = try reopened.retainedTransfers()
+        XCTAssertEqual(saved.map(\.id), jobs.map(\.id))
+        XCTAssertEqual(saved.map(\.droneUUID), jobs.map(\.droneUUID))
+        XCTAssertEqual(saved.map(\.clientID), jobs.map(\.clientID))
+        XCTAssertEqual(saved.map(\.destination), jobs.map(\.destination))
+        for (original, retained) in zip(jobs, saved) {
+            XCTAssertTrue(retained.isPending)
+            XCTAssertEqual(retained.nextRetryAt, original.nextRetryAt)
+        }
+        try await store.finishTermination()
+    }
+
+    func testStrictGCSConfigurationPersistsAndBlocksLegacyDiscovery() async throws {
+        let (store, root) = try fixture(mode: "normal", configure: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        store.host = "127.0.0.1"
+        store.chooseAuthenticatedGCS(true)
+        try await store.waitForPersistence()
+        let restarted = GCSStore(storageDirectory: root, collector: root.appendingPathComponent("collector.py"))
+        XCTAssertTrue(restarted.requireAuthenticatedPeer)
+        restarted.connect()
+        XCTAssertFalse(restarted.isConnecting)
+        XCTAssertFalse(restarted.isConnected)
+        XCTAssertTrue(restarted.errorMessage?.contains("Authentification GCS requise") == true)
+        restarted.chooseAuthenticatedGCS(false)
+        restarted.connect()
+        try await waitUntil { restarted.isConnected }
+        try await restarted.finishTermination()
     }
 
     func testRestoreReopensQueueAndSettingsWithoutAutoReconnectionOrPendingRestart() async throws {

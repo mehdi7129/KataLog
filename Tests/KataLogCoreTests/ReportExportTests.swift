@@ -146,6 +146,8 @@ final class ReportExportTests: XCTestCase {
         let destination = root.appendingPathComponent("rapport.json")
         let result = try await ReportExportService.export(capture: capture, destination: destination, engine: engine, runtimeConfiguration: configuration)
         XCTAssertEqual(result.entryPoint, destination)
+        let mode = try FileManager.default.attributesOfItem(atPath: destination.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
         XCTAssertEqual(result.renderMode, "json-stream")
         XCTAssertEqual(try AnalysisService.decode(Data(contentsOf: destination)).logs[0].messages.count, 2)
         XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".katalog-report-") })

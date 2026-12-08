@@ -55,9 +55,9 @@ struct USBCollectionView: View {
                     }
                 }
                 HStack {
-                    Button(store.isPaused ? "Reprendre cet appareil" : "Pause après ce fichier") {
+                    Button(store.isPaused ? (store.hasCurrentInventory ? "Reprendre cet appareil" : "Reprendre l’analyse") : "Pause après ce fichier") {
                         if store.isPaused { store.resume() } else { store.pause() }
-                    }.disabled(store.mutationsBlocked || (store.isPaused && (store.isBusy || !store.hasCurrentInventory)))
+                    }.disabled(store.mutationsBlocked || (store.isPaused && !store.canResume))
                     Button("Arrêter") { store.stop() }.disabled(!store.isBusy)
                     Spacer()
                     Text("\(store.pendingCount) en attente").font(.callout).foregroundStyle(.secondary)

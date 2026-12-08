@@ -211,10 +211,10 @@ class ImportTests(unittest.TestCase):
         self.copy("one.ulg")
         path = self.copy("two.ulg", self.fixture_files[1])
         original_digest = analyzer.digest_file
-        def digest(candidate):
+        def digest(candidate, **kwargs):
             if candidate.resolve() == path.resolve():
                 raise PermissionError("fixture read denied")
-            return original_digest(candidate)
+            return original_digest(candidate, **kwargs)
         with patch.object(analyzer, "digest_file", side_effect=digest):
             first = self.scan()
         self.assertEqual(first["importStats"]["failed"], 1)

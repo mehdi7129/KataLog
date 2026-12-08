@@ -1,6 +1,7 @@
 import Darwin
+import CryptoKit
 import XCTest
-import KataLogCore
+@testable import KataLogCore
 @testable import KataLog
 
 @MainActor
@@ -330,6 +331,58 @@ raise SystemExit(1)
             XCTAssertNil(f.store.queue.first?.sha256)
             XCTAssertFalse(FileManager.default.fileExists(atPath: f.root.appendingPathComponent("import-started").path))
         }
+    }
+
+    func testRestartAnalyzesVerifiedUSBCheckpointWithoutOpeningDevice() async throws {
+        let f = try fixture(autoImport: false)
+        defer { f.store.stop(); try? FileManager.default.removeItem(at: f.root) }
+        try await inventory(f.store)
+        let device = try XCTUnwrap(f.store.device)
+        let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = f.root.appendingPathComponent("real-analysis")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let source = root.appendingPathComponent("verified.ulg")
+        let fixtureProcess = Process()
+        fixtureProcess.executableURL = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["KATALOG_TEST_PYTHON"]))
+        fixtureProcess.arguments = ["-B", "-c", """
+            import sys
+            from pathlib import Path
+            sys.path.insert(0,sys.argv[1])
+            from fixture_ulog import synthetic_ulog
+            Path(sys.argv[2]).write_bytes(synthetic_ulog(samples=3))
+            """, sourceRoot.appendingPathComponent("Tests").path, source.path]
+        try fixtureProcess.run()
+        ProcessLifetime.wait(for: fixtureProcess)
+        XCTAssertEqual(fixtureProcess.terminationStatus, 0)
+        let bytes = try Data(contentsOf: source)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let engine = sourceRoot.appendingPathComponent("Sources/KataLog/Resources/analyzer.py")
+        let library = LibraryStore(storageDirectory: root, engine: engine, pagedNavigation: true)
+        try await waitUntil { library.commandCapabilities.canMaintain() }
+        let beta = try await library.clients.create(name: "Bêta")
+        let log = try JSONDecoder().decode(USBLogEntry.self, from: Data("""
+            {"id":7,"timeUTC":1700000000,"size":\(bytes.count)}
+            """.utf8))
+        var transfer = USBLogTransfer(device: device, log: log, destination: root.path, clientID: beta.id)
+        transfer.state = "downloaded"; transfer.bytes = Int64(bytes.count); transfer.analysisPending = true
+        transfer.localPath = source.path; transfer.sha256 = hash
+        var state = USBCollectionState(); state.queue = [transfer]
+        let checkpoint = root.appendingPathComponent("usb-collection.json")
+        try JSONEncoder().encode(state).write(to: checkpoint)
+        let reopened = USBCollectionStore(stateDirectory: root, collector: root.appendingPathComponent("absent-collector.py"))
+        reopened.attach(library: library, destination: { root }, autoImport: { false })
+        XCTAssertFalse(reopened.hasCurrentInventory)
+        XCTAssertTrue(reopened.isPaused)
+        XCTAssertTrue(reopened.canResume)
+        reopened.resume()
+        try await waitUntil { !reopened.isBusy }
+        let persisted = try JSONDecoder().decode(USBCollectionState.self, from: Data(contentsOf: checkpoint))
+        XCTAssertEqual(persisted.queue.first?.state, "complete", reopened.errorMessage ?? "")
+        XCTAssertEqual(persisted.queue.first?.analysisPending, false)
+        XCTAssertEqual(persisted.queue.first?.sha256, hash)
+        let flight = try await AnalysisService.detail(logID: hash, database: library.databaseURL, engine: engine)
+        XCTAssertEqual(flight.clientID, beta.id)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 
     func testImportFailurePreservesVerifiedLocalCopyWithoutReportingSuccess() async throws {

@@ -120,6 +120,7 @@ private final class CollectorEventReader: @unchecked Sendable {
         // Retain only this app's exact writer lease until the helper exits.
         writerInput = try writerLibrary.flatMap { try LibraryWriterLease.inheritedInput(for: ["--library", $0.path]) }
         child.standardInput = writerInput ?? FileHandle.nullDevice
+        try runtime.validateBeforeLaunch()
         try control.run(child)
     }
 
