@@ -33,7 +33,10 @@ Au redémarrage, elle reste en pause. **Arrêter** interrompt la copie courante 
 attend la fermeture du port avant une nouvelle session. Après une déconnexion,
 rebrancher l’appareil, actualiser les ports, relire l’inventaire et reprendre.
 Un téléchargement USB incomplet recommence depuis zéro ; les copies déjà vérifiées
-peuvent être réutilisées. Les originaux restent sur la carte SD.
+peuvent être réutilisées. Si leur analyse était demandée, le checkpoint
+conserve le SHA attendu et le client. **Reprendre l’analyse** vérifie de nouveau
+la copie, même sans périphérique connecté. En copie seule, aucune analyse ne
+s’ajoute à la file. Les originaux restent sur la carte SD.
 
 ## Vérifications et limites
 

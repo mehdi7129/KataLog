@@ -80,7 +80,8 @@ def _json_chunks(value):
 class _Writer:
     def __init__(self, path, cancel):
         self.path, self.cancel = Path(path), cancel
-        self.stream = self.path.open('xb')
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        self.stream = os.fdopen(fd, 'wb')
         self.sha, self.size = hashlib.sha256(), 0
 
     def write(self, raw):

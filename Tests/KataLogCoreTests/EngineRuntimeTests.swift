@@ -27,7 +27,7 @@ final class EngineRuntimeTests: XCTestCase {
 
     private func configuration(_ root: URL, required: Bool = true, environment: [String: String] = [:]) -> EngineRuntimeResolver.Configuration {
         .init(bundleURL: root.appendingPathComponent("KataLog.app"), bundledEngineRequired: required,
-              environment: environment, externalCandidates: [])
+              environment: environment, externalCandidates: [], verifyBundledHelper: { _, _ in })
     }
 
     func testBundledHelperWorksWithoutPATHAndIgnoresExternalOverride() throws {
@@ -36,6 +36,16 @@ final class EngineRuntimeTests: XCTestCase {
         let runtime = try EngineRuntimeResolver.resolve(configuration: config)
         XCTAssertEqual(runtime.executableURL, bundled)
         if case .bundled = runtime.kind {} else { XCTFail("Expected bundled runtime") }
+    }
+
+    func testUnsignedBundledHelperCannotReachHandshake() throws {
+        let root = try folder()
+        _ = try helper(root)
+        let config = EngineRuntimeResolver.Configuration(bundleURL: root.appendingPathComponent("KataLog.app"),
+            bundledEngineRequired: true, environment: [:], externalCandidates: [])
+        var launched = false
+        XCTAssertThrowsError(try EngineRuntimeResolver.resolve(configuration: config, launch: { _ in launched = true }))
+        XCTAssertFalse(launched)
     }
 
     func testInstalledSecondaryCLIInfersItsRequiredBundleWithoutWorkingDirectory() throws {

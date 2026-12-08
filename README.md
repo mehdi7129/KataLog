@@ -40,7 +40,10 @@ La première ouverture crée une bibliothèque vide. Remplacer l’app lors d’
 Cliquez sur **Importer**, choisissez un dossier contenant des `.ulg`, puis
 **Référencer les fichiers** ou **Copier vers mes archives**. KataLog parcourt les
 sous-dossiers et reconnaît les fichiers déjà analysés. Conservez les originaux
-ou archivez-les pour pouvoir recalculer leurs analyses plus tard.
+ou archivez-les pour pouvoir recalculer leurs analyses plus tard. L’import
+accepte les fichiers réguliers sous le dossier sélectionné, avec un plafond de
+1 Gio par fichier et de 32 Gio lus par import. Les fichiers sparse sont comptés
+selon leur taille logique.
 
 ### Depuis une GCS Drotek
 
@@ -48,11 +51,15 @@ Dans **Collecte GCS**, connectez votre GCS et choisissez le dossier de destinati
 Utilisez **Tout collecter**, ou ouvrez **Voir les logs** pour sélectionner les
 fichiers de chaque drone. Vous pouvez consulter un autre appareil et ajouter ses
 logs à la file pendant un téléchargement. Chaque demande conserve son appareil,
-son client destinataire et son dossier.
+son client destinataire et son dossier. Vous pouvez choisir un autre client
+pour les demandes suivantes pendant le transfert en cours.
 
 Les transferts peuvent avancer sur plusieurs drones, avec un fichier à la fois
 par drone. **Mettre en pause** termine les fichiers actifs ; **Arrêter** interrompt
 la collecte locale. Les fichiers vérifiés peuvent être analysés automatiquement.
+
+Le protocole Drotek historique utilise MQTT et HTTP sur le réseau local.
+L’option **Exiger une GCS authentifiée** bloque ce protocole avant la connexion.
 
 [Collecte réseau, reprise et limites](docs/GCS-COLLECTION.md)
 
@@ -73,7 +80,10 @@ Pour préparer plusieurs appareils avec un seul câble, mettez la file en pause,
 branchez chaque appareil et ajoutez ses logs. Rebranchez ensuite un appareil,
 lisez son inventaire et choisissez **Reprendre cet appareil**. Les demandes des
 autres appareils restent en attente. Une coupure conserve la demande ; la reprise
-USB recommence le fichier incomplet.
+USB recommence le fichier incomplet. Si la copie a été vérifiée et que
+l’analyse était demandée, **Reprendre l’analyse** utilise cette copie sans
+rebrancher le contrôleur. Le mode copie seule laisse le fichier disponible
+sans déclencher d’analyse.
 
 Le transfert est vérifié par identité de contrôleur, métadonnées, couverture des
 octets, signature ULog et empreinte locale SHA-256. Les essais automatisés couvrent
@@ -83,6 +93,10 @@ sur matériel réel.** L’USB supprime la dépendance au réseau ; il ne garant
 à lui seul un téléchargement plus rapide.
 
 [Guide USB et dépannage](docs/USB-COLLECTION.md)
+
+Une sauvegarde complète inclut les copies vérifiées de la file GCS et USB,
+y compris celles qui attendent encore une analyse. La restauration garde les
+files en pause et relie ces demandes aux fichiers vérifiés du ZIP.
 
 ## Explorer et partager
 

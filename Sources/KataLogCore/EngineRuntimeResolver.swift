@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import Security
 
 /// Shared runtime selection for imports and GCS collection. Distributed apps only
 /// execute their bundled engine; external Python is a development convenience.
@@ -9,6 +10,7 @@ enum EngineRuntimeResolver {
         var bundledEngineRequired: Bool
         var environment: [String: String]
         var externalCandidates: [URL]?
+        var verifyBundledHelper: @Sendable (URL, URL) throws -> Void
 
         static var current: Configuration {
             let main = Bundle.main
@@ -35,11 +37,13 @@ enum EngineRuntimeResolver {
         }
 
         init(bundleURL: URL? = nil, bundledEngineRequired: Bool = false,
-             environment: [String: String], externalCandidates: [URL]? = nil) {
+             environment: [String: String], externalCandidates: [URL]? = nil,
+             verifyBundledHelper: @escaping @Sendable (URL, URL) throws -> Void = EngineRuntimeResolver.verifyBundledHelper) {
             self.bundleURL = bundleURL
             self.bundledEngineRequired = bundledEngineRequired
             self.environment = environment
             self.externalCandidates = externalCandidates
+            self.verifyBundledHelper = verifyBundledHelper
         }
     }
 
@@ -48,6 +52,7 @@ enum EngineRuntimeResolver {
         let executableURL: URL
         let environment: [String: String]
         let kind: Kind
+        var validateBeforeLaunch: @Sendable () throws -> Void = {}
     }
 
     private struct RuntimeInfo: Decodable {
@@ -79,9 +84,12 @@ enum EngineRuntimeResolver {
                     throw AnalysisError.unavailable(reinstallMessage)
                 }
                 do {
+                    try configuration.verifyBundledHelper(bundle, helper)
                     try validate(helper, arguments: ["--katalog-runtime-info"], environment: environment,
                                  launch: launch, finished: finished)
-                    return Runtime(executableURL: helper, environment: environment, kind: .bundled)
+                    let verify = configuration.verifyBundledHelper
+                    return Runtime(executableURL: helper, environment: environment, kind: .bundled,
+                                   validateBeforeLaunch: { try verify(bundle, helper) })
                 } catch is CancellationError { throw CancellationError() }
                 catch { throw AnalysisError.unavailable(reinstallMessage) }
             }
@@ -115,6 +123,57 @@ enum EngineRuntimeResolver {
             catch { continue }
         }
         throw AnalysisError.unavailable("Le moteur de développement PX4 est introuvable. Utilisez l’app installée depuis le DMG, qui contient son moteur, ou configurez KATALOG_PYTHON avec pyulog et numpy pour exécuter les sources.")
+    }
+
+    static func verifyBundledHelper(_ bundle: URL, _ executable: URL) throws {
+        let engine = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard engine.resolvingSymlinksInPath().path == bundle.resolvingSymlinksInPath()
+            .appendingPathComponent("Contents/Helpers/KataLogEngine.app").path,
+              Bundle(url: engine)?.executableURL?.resolvingSymlinksInPath() == executable.resolvingSymlinksInPath(),
+              executable.resolvingSymlinksInPath().path == engine.resolvingSymlinksInPath()
+                .appendingPathComponent("Contents/MacOS/KataLogEngine").path else {
+            throw AnalysisError.unavailable(reinstallMessage)
+        }
+        let appCode = try staticCode(bundle)
+        let engineCode = try staticCode(engine)
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(appCode, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &information) == errSecSuccess,
+              let flags = (information as? [String: Any])?[kSecCodeInfoFlags as String] as? NSNumber else {
+            throw AnalysisError.unavailable(reinstallMessage)
+        }
+        let identifier = "com.mehdiguiard.katalog.engine"
+        if flags.uint32Value & 0x2 != 0 { // CS_ADHOC: native packaging smoke candidates.
+            try requireSignature(appCode, requirement: nil, flags: UInt32(kSecCSCheckNestedCode | kSecCSStrictValidate))
+            try requireSignature(engineCode, requirement: "identifier \"\(identifier)\"", flags: UInt32(kSecCSStrictValidate))
+            return
+        }
+        let requirement = """
+            identifier "\(identifier)" and anchor apple generic and
+            certificate 1[field.1.2.840.113635.100.6.2.6] exists and
+            certificate leaf[field.1.2.840.113635.100.6.1.13] exists and
+            certificate leaf[subject.OU] = "X524H8XA4L"
+            """
+        try requireSignature(engineCode, requirement: requirement, flags: UInt32(kSecCSStrictValidate | kSecCSCheckNestedCode))
+    }
+
+    private static func staticCode(_ url: URL) throws -> SecStaticCode {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else {
+            throw AnalysisError.unavailable(reinstallMessage)
+        }
+        return code
+    }
+
+    private static func requireSignature(_ code: SecStaticCode, requirement: String?, flags: UInt32) throws {
+        var predicate: SecRequirement?
+        if let requirement {
+            guard SecRequirementCreateWithString(requirement as CFString, [], &predicate) == errSecSuccess, predicate != nil else {
+                throw AnalysisError.unavailable(reinstallMessage)
+            }
+        }
+        guard SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: flags), predicate) == errSecSuccess else {
+            throw AnalysisError.unavailable(reinstallMessage)
+        }
     }
 
     static func sanitizedEnvironment(_ source: [String: String]) -> [String: String] {

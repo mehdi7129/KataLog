@@ -1,4 +1,5 @@
 """The publication recipe uses only fabricated data and isolated destinations."""
+import contextlib
 import importlib.util
 import base64
 import hashlib
@@ -232,6 +233,23 @@ class DistributionRecipeTests(unittest.TestCase):
             included.symlink_to(outside)
             with self.assertRaisesRegex(recipe.CheckError, "absent or invalid"):
                 recipe.validate_project_license(app, info)
+
+    def test_runtime_requires_every_static_and_apple_gate(self):
+        for failure in (None, 'signature', 'notarization', 'dmg'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                argv = ['--app', str(Path(temporary) / 'KataLog.app'), '--dmg', str(Path(temporary) / 'test.dmg'),
+                        '--require-notarized', '--report', str(Path(temporary) / 'verdict.json')]
+                verifier = recipe.Verification(Path(temporary) / 'KataLog.app', require_notarized=True)
+                def runtime_policy():
+                    verifier.allow_runtime = True
+                with contextlib.ExitStack() as stack:
+                    for name in ('inspect_bundle', 'privacy', 'portable_macho', 'updates', 'signature', 'notarization', 'dmg'):
+                        stack.enter_context(patch.object(verifier, name, return_value=None, side_effect=ValueError('fixture failure') if name == failure else None))
+                    stack.enter_context(patch.object(recipe, 'Verification', return_value=verifier))
+                    stack.enter_context(patch.object(verifier, 'runtime_policy', side_effect=runtime_policy))
+                    runtime = stack.enter_context(patch.object(verifier, 'runtime', return_value=None))
+                    self.assertEqual(recipe.main(argv), int(failure is not None))
+                    self.assertEqual(runtime.call_count, int(failure is None))
 
     def test_historical_052_package_without_project_license_remains_accepted_on_this_gate(self):
         with tempfile.TemporaryDirectory(prefix="katalog-historical-license-") as directory:

@@ -1,14 +1,20 @@
 # Contrôles requis sur main
 
 La configuration versionnée dans [main-branch-protection.json](../.github/main-branch-protection.json)
-a été appliquée le 8 octobre 2026 à `mehdi7129/KataLog`, puis relue via l’API GitHub.
-Elle impose une PR et les quatre checks GitHub Actions au commit à intégrer,
+définit les checks exigés au commit à intégrer,
 avec mise à jour par rapport à `main` :
 
 - `tests (macos-15)`
 - `tests (macos-26)`
 - `Package ARM64 / macos-15`
 - `Package ARM64 / xcode-27`
+- `tests (macos-26-intel, 26, x86_64)`
+- `Package x86_64 / macos-26-intel`
+- `Package x86_64 / macos-15-intel`
+
+La matrice conserve aussi les tests sur macOS 15 Intel. Le test de rendu de cet
+hôte reste à qualifier sur un Mac physique suite à l’assertion Metal observée
+sur le runner. Le test natif Intel 26 constitue le test Intel requis.
 
 Les checks sont liés à l’application GitHub Actions (`app_id: 15368`). Ils
 s’appliquent aussi à l’administrateur ; aucune exception de bypass n’est configurée.
@@ -31,4 +37,4 @@ check. Aucune fusion ni tentative de pousser du code en échec sur `main` n’a
 
 Les branches de travail des PR empilées restent libres d’être recalées avec
 `--force-with-lease`. Après fusion d’un parent, recaler l’enfant sur `main` et
-attendre les quatre checks de son nouveau commit avant son intégration.
+attendre tous les checks requis de son nouveau commit avant son intégration.

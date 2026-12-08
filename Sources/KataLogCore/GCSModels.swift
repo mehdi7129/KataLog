@@ -203,6 +203,7 @@ public struct GCSCollectorEvent: Decodable, Sendable {
 }
 
 public struct GCSCollectionState: Codable, Sendable {
+    public var requireAuthenticatedPeer: Bool?
     public var collectionClientID: String?
     public var concurrentDownloads: Int?
     /// Zero means retry transient network failures until stopped by the user.

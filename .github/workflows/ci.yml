@@ -175,13 +175,79 @@ jobs:
     with:
       source_commit: ${{ inputs.expected_commit }}
       platform: ${{ inputs.diagnostic_platform }}
-  verify-signed:
-    name: Signed candidate ${{ matrix.arch }} / ${{ matrix.os }}
-    # GitHub only exposes draft releases to identities with push access.
-    # This manual qualification job reads assets; it never publishes them.
+  fetch-signed:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.visibility == 'public' && inputs.mode == 'verify-signed' }}
     permissions:
       contents: write
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.visibility == 'public' && inputs.mode == 'verify-signed' }}
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      ZIP_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_zip_sha256 || inputs.x86_64_zip_sha256 }}
+      DMG_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_dmg_sha256 || inputs.x86_64_dmg_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch and hash draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 tools/verify-release-candidate.py --architecture '${{ matrix.arch }}'
+          --release-tag "$RELEASE_TAG" --commit "$EXPECTED_COMMIT"
+          --zip-sha256 "$ZIP_SHA256" --dmg-sha256 "$DMG_SHA256"
+          --assets "${ASSETS:-signed-assets}" --output reports/signed --phase fetch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-${{ matrix.arch }}
+          path: signed-assets/
+          if-no-files-found: error
+          retention-days: 1
+  verify-signed-provenance:
+    needs: fetch-signed
+    permissions:
+      contents: read
+      attestations: read
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      ZIP_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_zip_sha256 || inputs.x86_64_zip_sha256 }}
+      DMG_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_dmg_sha256 || inputs.x86_64_dmg_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: draft-${{ matrix.arch }}
+          path: signed-assets
+      - name: Verify the attested commit, trusted workflow and both final assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 tools/verify-release-candidate.py --architecture '${{ matrix.arch }}'
+          --release-tag "$RELEASE_TAG" --commit "$EXPECTED_COMMIT"
+          --zip-sha256 "$ZIP_SHA256" --dmg-sha256 "$DMG_SHA256"
+          --assets "${ASSETS:-signed-assets}" --output reports/signed --phase provenance
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-${{ matrix.arch }}
+          path: signed-assets/
+          if-no-files-found: error
+          retention-days: 1
+  verify-signed:
+    name: Signed candidate ${{ matrix.arch }} / ${{ matrix.os }}
+    needs: verify-signed-provenance
+    permissions: {}
     strategy:
       fail-fast: false
       matrix:
@@ -193,7 +259,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      GH_TOKEN: ${{ github.token }}
       EXPECTED_COMMIT: ${{ inputs.expected_commit }}
       RELEASE_TAG: ${{ inputs.release_tag }}
       ZIP_SHA256: ${{ matrix.arch == 'arm64' && inputs.arm64_zip_sha256 || inputs.x86_64_zip_sha256 }}
@@ -217,18 +282,37 @@ jobs:
       - name: Install pinned bench dependencies
         run: |
           python3 -m pip install --only-binary=:all: --require-hashes -r candidate-source/requirements-runtime.txt
-      - name: Verify the final signed ZIP and copied DMG app
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verified-${{ matrix.arch }}
+          path: signed-assets
+      - name: Check signatures and notarization before the native smoke
         run: >-
           python3 tools/verify-release-candidate.py --architecture '${{ matrix.arch }}'
           --release-tag "$RELEASE_TAG" --commit "$EXPECTED_COMMIT"
-          --source-root candidate-source
           --zip-sha256 "$ZIP_SHA256" --dmg-sha256 "$DMG_SHA256"
-          --output reports/signed
-      - name: Preserve native signed qualification
+          --assets "${ASSETS:-signed-assets}" --output reports/signed --phase smoke --source-root candidate-source
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-${{ matrix.arch }}-${{ matrix.os }}-${{ inputs.expected_commit }}-${{ github.run_attempt }}
+          name: smoke-${{ matrix.arch }}-${{ matrix.os }}
           path: reports/signed/
           if-no-files-found: warn
+          retention-days: 2
+  signed-qualification-receipts:
+    needs: verify-signed
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: smoke-*
+          path: receipts
+      - name: Require all four smoke receipts
+        run: test "$(find receipts -name summary.json -type f | wc -l)" -eq 4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-qualification-${{ inputs.expected_commit }}-${{ github.run_attempt }}
+          path: receipts/
+          if-no-files-found: error
           retention-days: 14

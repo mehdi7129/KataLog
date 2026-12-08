@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Qualify locally signed draft-release assets on their native CI host.
 
-Read-only GitHub access. No signing key, release publication or feed update.
+The execution harness takes locally staged assets and a verified provenance receipt.
 """
 import argparse
 import hashlib
 import json
 import os
 import plistlib
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import signal
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +23,39 @@ import zipfile
 from dmg_mount import readonly_mount
 
 ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY = 'mehdi7129/KataLog'
+SIGNER_WORKFLOW = REPOSITORY + '/.github/workflows/ci.yml'
+
+
+def asset_hashes(archive, dmg, zip_hash, dmg_hash):
+    calculated = {archive.name: sha256(archive), dmg.name: sha256(dmg)}
+    if calculated != {archive.name: zip_hash, dmg.name: dmg_hash}:
+        raise ValueError('Candidate hashes do not match the explicitly selected assets.')
+    return calculated
+
+
+def attestation_bundle(asset):
+    return asset.with_name(asset.name + '.attestation.jsonl')
+
+
+def fetch_attestations(assets, hashes):
+    for asset in assets:
+        run(['gh', 'attestation', 'download', asset, '--repo', REPOSITORY], cwd=asset.parent)
+        downloaded = asset.parent / ('sha256:' + hashes[asset.name] + '.jsonl')
+        downloaded.rename(attestation_bundle(asset))
+
+
+def verify_provenance(archive, dmg, hashes, commit):
+    for asset in (archive, dmg):
+        bundle = attestation_bundle(asset)
+        if not bundle.is_file() or bundle.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError('Missing or oversized cryptographic provenance bundle.')
+        # The default GitHub CLI trust roots apply. There is no trust-root
+        # input from the downloaded artifacts.
+        run(['gh', 'attestation', 'verify', asset, '--repo', REPOSITORY,
+             '--signer-workflow', SIGNER_WORKFLOW, '--signer-digest', commit,
+             '--source-digest', commit, '--deny-self-hosted-runners', '--bundle', bundle])
+    return {'commit': commit, 'workflow': SIGNER_WORKFLOW, 'sha256': hashes}
 
 
 def run(arguments, **kwargs):
@@ -95,7 +130,9 @@ def app_launch_smoke(app, output, timeout=30, ready_observation=2):
     before = set(crashes.glob('KataLog*'))
     with tempfile.TemporaryDirectory(prefix='katalog-native-ui-', dir='/private/tmp') as temporary:
         library = Path(temporary) / 'library'
-        environment = {key: value for key, value in os.environ.items() if not key.startswith('KATALOG_')}
+        home = Path(temporary) / 'home'; home.mkdir()
+        environment = {'HOME': str(home), 'CFFIXED_USER_HOME': str(home),
+                       'TMPDIR': temporary, 'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8'}
         environment.update(KATALOG_LIBRARY_DIR=str(library), PYTHONHOME='/invalid-katalog-python', PYTHONPATH='/invalid-katalog-modules')
         with (output / 'app-stdout.log').open('wb') as stdout, (output / 'app-stderr.log').open('wb') as stderr:
             process = subprocess.Popen([str(app / 'Contents/MacOS/KataLog')], env=environment,
@@ -153,6 +190,31 @@ def app_launch_smoke(app, output, timeout=30, ready_observation=2):
         return result
 
 
+def validate_zip_layout(source):
+    entries = source.infolist()
+    paths = set()
+    links = set()
+    for entry in entries:
+        path = PurePosixPath(entry.filename)
+        if (path.is_absolute() or '..' in path.parts or not path.parts or path.parts[0] != 'KataLog.app'
+                or path in paths or entry.flag_bits & 1):
+            raise ValueError('Unexpected archive path.')
+        paths.add(path)
+        mode = stat.S_IFMT(entry.external_attr >> 16)
+        if mode not in (0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
+            raise ValueError('Unexpected archive entry type.')
+        if mode == stat.S_IFLNK:
+            if entry.file_size > 4096:
+                raise ValueError('Oversized bundle symlink.')
+            target = source.read(entry).decode('utf-8')
+            normalized = posixpath.normpath(posixpath.join(str(path.parent), target))
+            if not normalized.startswith('KataLog.app/') or not target or target.startswith('/'):
+                raise ValueError('Bundle symlink escapes the archive root.')
+            links.add(path)
+    if any(links.intersection(path.parents) for path in paths):
+        raise ValueError('Archive cannot extract children through bundle symlinks.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--architecture', choices=('arm64', 'x86_64'), required=True)
@@ -163,33 +225,47 @@ def main():
     parser.add_argument('--zip-sha256', required=True)
     parser.add_argument('--dmg-sha256', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--assets', type=Path, required=True)
+    parser.add_argument('--phase', choices=('fetch', 'provenance', 'smoke'), required=True)
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.commit) or not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in (args.zip_sha256, args.dmg_sha256)):
         parser.error('An exact source commit and both SHA-256 values are required.')
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', args.release_tag):
         parser.error('A versioned draft release tag is required.')
+    prefix = f'KataLog-{args.release_tag[1:]}-macOS-{args.architecture}'
+    assets = args.assets.resolve()
+    archive, dmg = assets / (prefix + '.zip'), assets / (prefix + '.dmg')
+    proof_path = assets / 'provenance.json'
+    if args.phase == 'fetch':
+        metadata = json.loads(subprocess.check_output([
+            'gh', 'release', 'view', args.release_tag, '--repo', REPOSITORY,
+            '--json', 'isDraft,targetCommitish,tagName'], text=True))
+        if not metadata['isDraft'] or metadata['targetCommitish'] != args.commit:
+            raise SystemExit('Expected an unpublished draft release targeting the exact candidate commit.')
+        assets.mkdir(parents=True, exist_ok=True)
+        run(['gh', 'release', 'download', args.release_tag, '--repo', REPOSITORY, '--dir', assets,
+             '--pattern', archive.name, '--pattern', dmg.name])
+        asset_hashes(archive, dmg, args.zip_sha256, args.dmg_sha256)
+        return
+    hashes = asset_hashes(archive, dmg, args.zip_sha256, args.dmg_sha256)
+    if args.phase == 'provenance':
+        fetch_attestations((archive, dmg), hashes)
+        proof = verify_provenance(archive, dmg, hashes, args.commit)
+        with proof_path.open('x') as stream:
+            json.dump(proof, stream)
+        return
+    proof = verify_provenance(archive, dmg, hashes, args.commit)
+    if proof != json.loads(proof_path.read_text()):
+        raise SystemExit('Verified provenance receipt is missing or does not bind these assets.')
     source_root = args.source_root.resolve()
     commit = checked_source_commit(source_root, args.commit)
     harness_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     run([sys.executable, ROOT / 'tools/check-native-host.py', '--architecture', args.architecture])
-    metadata = json.loads(subprocess.check_output(['gh', 'release', 'view', args.release_tag, '--repo', 'mehdi7129/KataLog',
-                                                  '--json', 'isDraft,targetCommitish,tagName'], text=True))
-    if not metadata['isDraft'] or metadata['targetCommitish'] != args.commit:
-        raise SystemExit('Expected an unpublished draft release targeting the exact candidate commit.')
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
-    prefix = f'KataLog-{args.release_tag[1:]}-macOS-{args.architecture}'
     with tempfile.TemporaryDirectory(prefix='katalog-signed-qualification-', dir='/private/tmp') as temporary:
         work = Path(temporary)
-        run(['gh', 'release', 'download', args.release_tag, '--repo', 'mehdi7129/KataLog', '--dir', work,
-             '--pattern', prefix + '.zip', '--pattern', prefix + '.dmg'])
-        archive, dmg = work / (prefix + '.zip'), work / (prefix + '.dmg')
-        if sha256(archive) != args.zip_sha256 or sha256(dmg) != args.dmg_sha256:
-            raise SystemExit('Downloaded candidate hashes do not match the explicitly selected assets.')
         with zipfile.ZipFile(archive) as source:
-            for item in source.infolist():
-                path = PurePosixPath(item.filename)
-                if path.is_absolute() or '..' in path.parts or not path.parts or path.parts[0] != 'KataLog.app':
-                    raise SystemExit('Unexpected archive path.')
+            validate_zip_layout(source)
         extracted = work / 'zip'; extracted.mkdir()
         run(['/usr/bin/ditto', '-x', '-k', archive, extracted])
         installed = work / 'installed'; installed.mkdir()
@@ -209,7 +285,7 @@ def main():
                        architecture=args.architecture, releaseTag=args.release_tag,
                        zipSHA256=args.zip_sha256, dmgSHA256=args.dmg_sha256, nativeExecution=True,
                        copiedFromDMGAndEjected=True, bundleSource=source_proof, appLaunch=app_proof,
-                       swiftProvenanceAssumption='Operator selected the CI ZIP by commit and SHA-256 and preserved its executables through local signing', published=False)
+                       provenance=proof, published=False)
         (output / 'summary.json').write_text(json.dumps(receipt, indent=2) + '\n')
         print(json.dumps(receipt))
 

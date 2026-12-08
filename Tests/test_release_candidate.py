@@ -83,6 +83,44 @@ class ReleaseCandidateTests(unittest.TestCase):
     def validate(self, arch='arm64', tag='v0.9.0'):
         return release.validate_candidate_bundle(self.app, arch, tag, self.root)
 
+    def test_provenance_requires_both_exact_assets_and_reviewed_signer(self):
+        archive = self.root / 'candidate.zip'
+        dmg = self.root / 'candidate.dmg'
+        archive.write_bytes(b'zip fixture')
+        dmg.write_bytes(b'dmg fixture')
+        hashes = release.asset_hashes(archive, dmg, release.sha256(archive), release.sha256(dmg))
+        commit = 'a' * 40
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            release.verify_provenance(archive, dmg, hashes, commit)
+        for asset in (archive, dmg):
+            release.attestation_bundle(asset).write_bytes(b'synthetic verifier input')
+        with patch.object(release, 'run') as command:
+            receipt = release.verify_provenance(archive, dmg, hashes, commit)
+        self.assertEqual(receipt, {'commit': commit, 'workflow': release.SIGNER_WORKFLOW, 'sha256': hashes})
+        for call, asset in zip(command.call_args_list, (archive, dmg), strict=True):
+            self.assertEqual(call.args[0], ['gh', 'attestation', 'verify', asset, '--repo', release.REPOSITORY,
+                                           '--signer-workflow', release.SIGNER_WORKFLOW, '--signer-digest', commit,
+                                           '--source-digest', commit, '--deny-self-hosted-runners',
+                                           '--bundle', release.attestation_bundle(asset)])
+        with patch.object(release, 'run', side_effect=subprocess.CalledProcessError(1, 'fixture')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.verify_provenance(archive, dmg, hashes, commit)
+        dmg.write_bytes(b'wrong asset')
+        with self.assertRaisesRegex(ValueError, 'hashes'):
+            release.asset_hashes(archive, dmg, hashes[archive.name], hashes[dmg.name])
+
+    def test_versioned_policy_requires_intel_test_and_both_intel_packages(self):
+        configuration = json.loads((ROOT / '.github/main-branch-protection.json').read_text())
+        checks = configuration['required_status_checks']['checks']
+        required = {'tests (macos-26-intel, 26, x86_64)', 'Package x86_64 / macos-15-intel', 'Package x86_64 / macos-26-intel'}
+        self.assertTrue(required.issubset({check['context'] for check in checks if check['app_id'] == 15368}))
+        workflows = (ROOT / '.github/workflows/ci.yml').read_text()
+        smoke = workflows.split('  verify-signed:\n', 1)[1].split('  signed-qualification-receipts:\n', 1)[0]
+        self.assertIn('permissions: {}', smoke)
+        self.assertNotIn('GH_TOKEN', smoke)
+        self.assertNotIn('secrets.', smoke)
+        self.assertIn('needs: verify-signed-provenance', smoke)
+
     def test_both_native_candidates_bind_exact_source_and_architecture(self):
         self.assertTrue(self.validate()['runtimeInputsMatchCheckout'])
         self.info['KatalogArchitecture'] = self.manifest['architecture'] = 'x86_64'
@@ -126,12 +164,15 @@ class ReleaseCandidateTests(unittest.TestCase):
     def test_launch_smoke_waits_for_sqlite_and_reaps_its_process_without_automation(self):
         marker = self.root / 'app.pid'
         self.fake_app('import os, pathlib, sqlite3, time\n'
+            'assert not {"GH_TOKEN", "GITHUB_TOKEN", "KATALOG_SIGNING_TEST"}.intersection(os.environ)\n'
             'pathlib.Path(' + repr(str(marker)) + ').write_text(str(os.getpid()))\n'
             'library = pathlib.Path(os.environ["KATALOG_LIBRARY_DIR"]); library.mkdir(parents=True)\n'
             'db = sqlite3.connect(library / "library.sqlite"); db.execute("CREATE TABLE initialized (id INTEGER)"); db.commit(); db.close()\n'
             'while True: time.sleep(.1)\n')
         # This checks the harness lifecycle; the real Swift GUI is run on CI.
-        with patch.object(release.subprocess, 'run', side_effect=OSError('No Automation permission')):
+        with patch.dict(os.environ, {'GH_TOKEN': 'example', 'GITHUB_TOKEN': 'example',
+                                     'KATALOG_SIGNING_TEST': 'example'}), \
+             patch.object(release.subprocess, 'run', side_effect=OSError('No Automation permission')):
             proof = release.app_launch_smoke(self.app, self.root / 'proof', timeout=3, ready_observation=.1)
         self.assertTrue(proof['appLaunch'])
         self.assertEqual(proof['shutdown'], 'SIGTERM-launch-smoke-only')

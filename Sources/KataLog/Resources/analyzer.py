@@ -37,8 +37,11 @@ from analysis_revisions import (ANALYSIS_REVISION_VERSION, MAX_ANALYSIS_BYTES,
                                 validate_analysis_revisions, revision_page)
 from output_paths import validate_outputs
 from local_files import (CLOUD_SOURCE_DETAIL, CloudSourceUnavailableError,
-                         require_local_source, digest_file, stat_signature,
+                         require_local_source, digest_file, stat_signature, open_ulog, verify_ulog,
                          atomic_json as _atomic_json)
+
+MAX_IMPORT_FILE_BYTES = 1024 ** 3
+MAX_IMPORT_BATCH_BYTES = 32 * 1024 ** 3
 
 SCHEMA_VERSION = 1
 PARSER_VERSION = "1.4.1"
@@ -233,14 +236,16 @@ def clean_name(value):
 
 def card_context(path, root):
     """Prefer nearest card metadata; no inferred common vehicle at fleet root."""
-    root = Path(root).resolve()
+    root = Path(root)
+    if not path.is_relative_to(root):
+        return "", ""
     for ancestor in path.parents:
+        if not ancestor.is_relative_to(root):
+            break
         candidate = ancestor / "data" / "name.txt"
         try:
-            if candidate.is_file():
-                require_local_source(candidate)
-                with candidate.open("r", encoding="utf-8", errors="replace") as stream:
-                    name = clean_name(stream.read(1024))
+            with open_ulog(root, candidate, 64 * 1024) as (stream, _):
+                name = clean_name(stream.read(4096).decode("utf-8", errors="replace")[:1024])
                 return str(ancestor), name
         except OSError:
             pass
@@ -283,7 +288,7 @@ def base_log(path, root, digest, size):
     }
 
 
-def preflight(path):
+def preflight(path, admitted=None):
     """Validate ULog record framing, including potentially truncated final data.
 
     pyulog can accept a truncated last record without setting file_corruption.
@@ -292,8 +297,9 @@ def preflight(path):
     completed file and is not claimed to be detectable.
     """
     issues = []
-    size = path.stat().st_size
-    with path.open("rb") as stream:
+    size = path.stat().st_size if admitted is None else admitted.size
+    with (path.open("rb") if admitted is None else contextlib.nullcontext(admitted)) as stream:
+        stream.seek(0)
         header = stream.read(16)
         if len(header) < 16 or header[:7] != ULog.HEADER_BYTES:
             raise ValueError("En-tête ULog invalide ou incomplet.")
@@ -601,22 +607,24 @@ def analysis_origin(path, root, digest, size, canonical=None):
     return origin
 
 
-def analyze_file(path, root, digest=None, detailed=False, event_dictionary_directory=None, origin_context=None, track_sink=None):
-    path = Path(path).resolve()
-    require_local_source(path)
-    digest = digest or digest_file(path)
+def analyze_file(path, root, digest=None, detailed=False, event_dictionary_directory=None, origin_context=None, track_sink=None, admitted=None):
+    path = Path(path).resolve() if admitted is None else Path(path)
+    size = require_local_source(path).st_size if admitted is None else admitted.size
+    digest = digest or digest_file(path, admitted=admitted)
     # The physical input may be a managed copy. Identity fallback, filename,
     # card name and calendar provenance still belong to the original source.
-    log = json.loads(json.dumps(origin_context)) if origin_context is not None else base_log(path, root, digest, path.stat().st_size)
-    if log['id'] != digest or log['sizeBytes'] != path.stat().st_size:
+    log = json.loads(json.dumps(origin_context)) if origin_context is not None else base_log(path, root, digest, size)
+    if log['id'] != digest or log['sizeBytes'] != size:
         raise ValueError('Le contexte d’origine ne correspond pas au fichier analysé.')
     try:
-        log["issues"].extend(preflight(path))
+        log["issues"].extend(preflight(path, admitted))
         diagnostics = io.StringIO()
         with contextlib.redirect_stdout(diagnostics):
             # Do not filter topics: filtered pyulog.last_timestamp can shorten
             # the duration and hide corruption in discarded topics.
-            ulog = ULog(str(path))
+            if admitted is not None:
+                admitted.seek(0)
+            ulog = ULog(str(path) if admitted is None else admitted)
         if diagnostics.getvalue().strip():
             log["issues"].append("pyulog : " + diagnostics.getvalue().strip()[:2000])
         if ulog.file_corruption:
@@ -779,9 +787,26 @@ def snapshot(db, stats=None):
             "importStats": stats, "logs": logs}
 
 
-def scan(folder, database, output=None, progress=None, skip_snapshot=False, archive_destination=None, client_id=None, additional_outputs=()):
-    root = Path(folder).expanduser().resolve()
-    exact_file = root if root.is_file() and root.suffix.lower() == '.ulg' else None
+def scan(folder, database, output=None, progress=None, skip_snapshot=False, archive_destination=None, client_id=None, additional_outputs=(), expected_log_id=None):
+    selected = Path(folder).expanduser().absolute()
+    if selected.is_symlink():
+        raise ValueError('La source sélectionnée est un lien symbolique.')
+    selected = selected.parent.resolve() / selected.name
+    options = (database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs)
+    if expected_log_id is None:
+        return _scan(selected, *options)
+    if not re.fullmatch(r'[a-f0-9]{64}', expected_log_id) or selected.suffix.lower() != '.ulg':
+        raise ValueError('Une collecte doit désigner un fichier ULog et son SHA-256 attendu.')
+    root = selected.parent
+    with open_ulog(root, selected, min(MAX_IMPORT_FILE_BYTES, MAX_IMPORT_BATCH_BYTES)) as (stream, metadata):
+        if digest_file(selected, admitted=stream) != expected_log_id:
+            raise ValueError('Le SHA-256 de la copie collectée ne correspond pas au SHA attendu.')
+        verify_ulog(root, selected, stream.stream, metadata)
+        return _scan(selected, *options, verified=(expected_log_id, stream, metadata))
+
+
+def _scan(root, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, verified=None):
+    exact_file = root if verified is not None or (not root.is_dir() and root.suffix.lower() == '.ulg') else None
     if not root.is_dir() and exact_file is None:
         raise ValueError(f"Dossier introuvable : {root}")
     if exact_file is not None:
@@ -825,13 +850,15 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
             stats.update(archiveCompleted=archive_result['completed'], archiveReused=archive_result['reused'], archiveFailed=archive_result['failed'], archiveSkipped=archive_result['skipped'])
         return Path(result['path'])
     db = open_database(database)
+    remaining_bytes = MAX_IMPORT_BATCH_BYTES
     try:
         import library_clients
         client_id = library_clients.require_client(db, client_id)
-        db.execute("INSERT OR IGNORE INTO folders(path) VALUES(?)", (str(root),))
+        if verified is None:
+            db.execute("INSERT OR IGNORE INTO folders(path) VALUES(?)", (str(root),))
         # An explicit import of this root makes a deliberately retired source
         # visible again; historical sources and analyses were never deleted.
-        db.execute('DELETE FROM source_folder_retirements WHERE path=?', (str(root),))
+            db.execute('DELETE FROM source_folder_retirements WHERE path=?', (str(root),))
         for directory in walked:
             error_id = "directory:" + hashlib.sha256(directory.encode()).hexdigest()
             db.execute("DELETE FROM logs WHERE id=?", (error_id,))
@@ -857,14 +884,22 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
             absolute = str(path.absolute())
             signature = None
             category = None
+            opened = contextlib.ExitStack()
             try:
                 # Keep remember_log's savepoint inside this file transaction:
                 # RELEASE must not publish before source and cache checks pass.
                 db.execute('BEGIN')
-                before = path.stat()
+                if verified is None:
+                    stream, before = opened.enter_context(open_ulog(root, path, min(MAX_IMPORT_FILE_BYTES, remaining_bytes)))
+                    remaining_bytes -= before.st_size
+                else:
+                    _, stream, before = verified
+                    verify_ulog(root, path, stream.stream, before)
+                    db.execute("INSERT OR IGNORE INTO folders(path) VALUES(?)", (str(root),))
+                    db.execute('DELETE FROM source_folder_retirements WHERE path=?', (str(root),))
                 signature = stat_signature(before)
                 cached = db.execute("SELECT files.*,logs.parser_version,logs.summary AS cached_summary FROM files JOIN logs ON logs.id=files.log_id WHERE path=?", (absolute,)).fetchone()
-                if cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and json.loads(cached["cached_summary"]).get("status") != "error":
+                if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and json.loads(cached["cached_summary"]).get("status") != "error":
                     origin_context = analysis_origin(path, root, cached['log_id'], before.st_size, json.loads(cached['cached_summary']))
                     managed = archive_import(cached['log_id'], index, path, signature, origin_context)
                     # Card name metadata can appear after the first import.
@@ -880,14 +915,19 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
                         library_archives.link(db, cached['log_id'], managed)
                     observation = source_availability(path, cached['log_id'], cached)
                     db.execute('INSERT OR REPLACE INTO source_observations VALUES(?,?,?,?)', (cached['log_id'], absolute, observation['state'], observation['checkedAt']))
+                    if archive_result is None:
+                        verify_ulog(root, path, stream.stream, before)
                     db.commit()
                     stats["unchanged"] += 1
                     continue
-                digest = digest_file(path)
+                digest = digest_file(path, admitted=stream) if verified is None else verified[0]
+                verify_ulog(root, path, stream.stream, before)
                 existing = db.execute("SELECT parser_version,summary FROM logs WHERE id=?", (digest,)).fetchone()
                 origin_context = analysis_origin(path, root, digest, before.st_size, json.loads(existing['summary']) if existing else None)
                 managed = archive_import(digest, index, path, signature, origin_context)
-                analysis_signature = stat_signature(managed.stat()) if archive_result is not None else signature
+                analysis_stream, analysis_metadata = (stream, before) if archive_result is None else opened.enter_context(open_ulog(managed.parent, managed, MAX_IMPORT_FILE_BYTES))
+                if archive_result is not None and digest_file(managed, admitted=analysis_stream) != digest:
+                    raise ArchiveImportError("La copie d’archive a changé avant son analyse.")
                 full_tracks = []
                 if existing and existing["parser_version"] == PARSER_VERSION and json.loads(existing["summary"]).get("status") != "error":
                     saved = json.loads(existing["summary"])
@@ -899,13 +939,15 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
                 else:
                     saved = analyze_file(managed, root, digest,
                                          origin_context=origin_context if existing is not None or archive_result is not None else None,
-                                         track_sink=full_tracks.append)
+                                         track_sink=full_tracks.append, admitted=analysis_stream)
                     remember_log(db, saved)
                     category = "failed" if saved["status"] == "error" else "imported"
                 if existing is None and client_id is not None:
                     db.execute("INSERT INTO log_clients VALUES(?,?)", (digest, client_id))
-                if stat_signature(managed.stat()) != analysis_signature:
-                    raise OSError("Le fichier a changé pendant l'analyse; réimporter une fois la copie terminée.")
+                if archive_result is None:
+                    verify_ulog(root, path, stream.stream, before)
+                else:
+                    verify_ulog(managed.parent, managed, analysis_stream.stream, analysis_metadata)
                 if full_tracks:
                     from library_proximity import cache_track
                     cache_track(db, digest, full_tracks[0])
@@ -932,9 +974,13 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
                 # A requested safe copy is a prerequisite. Keep all previous
                 # analysis/cache rows intact and publish no fabricated error.
                 db.rollback()
+                if verified is not None:
+                    raise
                 stats['failed'] += 1
             except (OSError, ValueError) as error:
                 db.rollback()
+                if verified is not None:
+                    raise
                 # A read failure is path-based because its content is unavailable.
                 digest = "unreadable:" + hashlib.sha256(absolute.encode()).hexdigest()
                 saved = base_log(path, root, digest, signature[0] if signature else 0)
@@ -956,6 +1002,7 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
                     archive_result['skipped'] += 1
                     stats['archiveSkipped'] = archive_result['skipped']
             finally:
+                opened.close()
                 if progress:
                     state = {"completed": index + 1, "total": len(discovered), "current": path.name}
                     if archive_result is not None:

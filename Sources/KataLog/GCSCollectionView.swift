@@ -271,6 +271,13 @@ struct GCSCollectionView: View {
                 .disabled(store.isBusy || (!store.isConnected && !store.isConnecting && (mutationsBlocked || store.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)))
                 .accessibilityIdentifier("gcs.connect")
             }
+            Toggle("Exiger une GCS authentifiée", isOn: Binding(
+                get: { store.requireAuthenticatedPeer },
+                set: { store.chooseAuthenticatedGCS($0) }
+            ))
+            .disabled(mutationsBlocked || store.isConnected || store.isConnecting || store.isBusy)
+            .help("Bloque la connexion au protocole Drotek actuel. Utilisez le mode historique sur un réseau de confiance.")
+
             Text("\(store.drones.filter(\.isOnline).count) drones disponibles · lecture des logs uniquement")
                 .font(.system(size: 11)).foregroundStyle(palette.secondary)
         }
@@ -350,7 +357,7 @@ struct GCSCollectionView: View {
                 get: { store.collectionClientID ?? "" },
                 set: { store.chooseCollectionClient($0) }
             ))
-            .disabled(store.isBusy || mutationsBlocked)
+            .disabled(mutationsBlocked)
             Text("Les nouveaux logs seront attribués à ce client. Les fichiers déjà connus conservent leur attribution.")
                 .font(.system(size: 10)).foregroundStyle(palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)

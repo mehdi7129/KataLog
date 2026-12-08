@@ -18,6 +18,7 @@ def main(argv, analyzer):
     scan_command.add_argument("--output", required=True)
     scan_command.add_argument("--progress")
     scan_command.add_argument("--skip-snapshot", action="store_true")
+    scan_command.add_argument("--expected-log-id")
     scan_command.add_argument('--archive-destination')
     scan_command.add_argument('--client-id')
     scan_command.add_argument('--additional-output', action='append', default=[])
@@ -273,7 +274,7 @@ def main(argv, analyzer):
             print(json.dumps({"logID": result["id"], "status": result["status"]}))
             return 0
         if args.command == "scan":
-            result = analyzer.scan(args.folder, args.database, args.output, args.progress, skip_snapshot=args.skip_snapshot, archive_destination=args.archive_destination, client_id=args.client_id, additional_outputs=args.additional_output)
+            result = analyzer.scan(args.folder, args.database, args.output, args.progress, skip_snapshot=args.skip_snapshot, archive_destination=args.archive_destination, client_id=args.client_id, additional_outputs=args.additional_output, expected_log_id=args.expected_log_id)
         else:
             db = analyzer.open_database(args.database, read_only=args.read_only)
             try:

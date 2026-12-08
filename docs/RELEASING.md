@@ -138,6 +138,21 @@ SHA exact, cache, mauvais UID, appareil armé, SIGTERM et libération du port.
 architecture. Le résultat `inspection-passed` n’est pas une qualification native.
 Les workflows conservent la preuve de l’exécution native finale séparément.
 
+La qualification `verify-signed` contrôle les deux assets finaux par
+architecture. Le job de récupération utilise un accès limité à la lecture
+de la draft par le mécanisme GitHub qui exige `contents: write`. Le job suivant
+vérifie l’attestation de chaque SHA et impose le dépôt, le workflow
+`.github/workflows/ci.yml` et le commit source. Les quatre jobs de smoke natif
+s’exécutent avec `permissions: {}` et un environnement enfant reconstruit.
+Un autre job rassemble les quatre reçus. La vérification Developer ID impose le
+Team ID observé sur les bundles précédents et les identifiants de l’app et du moteur.
+
+Le build ad hoc et la signature locale existants ne produisent pas d’attestation
+pour les ZIP et DMG après signature et stapling. Un producteur de confiance doit
+lier ces octets finaux au build du commit dans le workflow attendu. Une attestation
+générée après simple téléchargement d’assets soumis par l’opérateur ne prouve pas
+cette filiation. La qualification refuse une candidate dépourvue de cette preuve.
+
 Copier également l’app depuis le DMG, éjecter celui-ci et tester l’interface avec
 une bibliothèque synthétique isolée. Vérifier collecte, ajout de plusieurs appareils,
 import et conservation après redémarrage. Ne jamais prendre la bibliothèque réelle

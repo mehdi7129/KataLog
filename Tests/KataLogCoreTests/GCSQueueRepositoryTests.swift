@@ -18,6 +18,32 @@ final class GCSQueueRepositoryTests: XCTestCase {
         return item
     }
 
+    func testRecoveredQueueCountsMatchOrdinaryOverlayAndLeaveSQLiteUnchanged() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("queue.sqlite")
+        let writer = try GCSQueueRepository(url: url)
+        var pending = job(1, state: "retrying")
+        pending.nextRetryAt = Date(timeIntervalSinceNow: 1_000)
+        var active = job(2, state: "downloading", batch: "other")
+        active.batchID = nil; active.phase = "http"; active.completedBytes = 25
+        let complete = job(3)
+        try writer.migrateLegacy([pending, active, complete] + (4..<240).map { job($0) })
+        let reader = try GCSQueueRepository(url: url, readOnly: true)
+        let authorized = Set([pending.droneUUID, active.droneUUID])
+        let recovered = try reader.recoveredQueue(batchID: "batch", authorizedUUIDs: authorized)
+        let counts = try recovered.counts.get()
+        let expected = try reader.counts(batchID: "batch", authorizedUUIDs: authorized,
+                                        overlay: recovered.transfers.filter { !$0.isSuccessful })
+        XCTAssertEqual(counts.retryable, expected.retryable)
+        XCTAssertEqual(counts.total, expected.total)
+        XCTAssertEqual(counts.progress.completedWorkBytes, expected.progress.completedWorkBytes)
+        XCTAssertEqual(counts.progress.failedCount, expected.progress.failedCount)
+        XCTAssertEqual(counts.progress.totalCount, expected.progress.totalCount)
+        XCTAssertEqual(recovered.transfers.first(where: { $0.id == pending.id })?.nextRetryAt, pending.nextRetryAt)
+        XCTAssertEqual(try reader.transfer(id: pending.id)?.state, "retrying")
+        XCTAssertEqual(try reader.transfer(id: active.id)?.state, "downloading")
+    }
+
     func testClientReconciliationCoversHistoryIsIdempotentAndRefusesReaders() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("queue.sqlite")
