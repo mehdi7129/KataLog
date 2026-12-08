@@ -23,8 +23,11 @@ ABBREVIATED_TICKETS = {
 
 
 def hash_file(path):
+    digest = hashlib.sha256()
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def thin_digest(data, architecture=None):
