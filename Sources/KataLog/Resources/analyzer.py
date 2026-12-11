@@ -828,7 +828,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         archive_result = {'destination': str(Path(archive_destination).expanduser().resolve()), 'completed': 0, 'reused': 0, 'failed': 0, 'skipped': 0, 'errors': [], 'errorsTruncated': False}
         stats.update(archiveRequested=len(discovered), archiveCompleted=0, archiveReused=0, archiveFailed=0, archiveSkipped=0)
 
-    def archive_import(identity, completed, path, signature, origin_context):
+    def archive_import(identity, completed, path, signature, origin_context, admitted):
         if archive_result is None:
             return path
         if progress:
@@ -836,7 +836,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                                   'archiveCompleted': archive_result['completed'], 'archiveFailed': archive_result['failed']})
         import library_archives
         try:
-            result = library_archives.archive_copy_prepared(Path(database).resolve().parent, archive_result['destination'], path, identity, signature, origin_context)
+            result = library_archives.archive_copy_prepared(Path(database).resolve().parent, archive_result['destination'], path, identity, signature, origin_context, admitted=admitted)
             archive_result['completed'] += 1
             archive_result['reused'] += int(result['reused'])
         except (OSError, ValueError) as error:
@@ -901,7 +901,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 cached = db.execute("SELECT files.*,logs.parser_version,logs.summary AS cached_summary FROM files JOIN logs ON logs.id=files.log_id WHERE path=?", (absolute,)).fetchone()
                 if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and json.loads(cached["cached_summary"]).get("status") != "error":
                     origin_context = analysis_origin(path, root, cached['log_id'], before.st_size, json.loads(cached['cached_summary']))
-                    managed = archive_import(cached['log_id'], index, path, signature, origin_context)
+                    managed = archive_import(cached['log_id'], index, path, signature, origin_context, (stream, before))
                     # Card name metadata can appear after the first import.
                     _, name = card_context(path, root)
                     if name:
@@ -924,7 +924,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 verify_ulog(root, path, stream.stream, before)
                 existing = db.execute("SELECT parser_version,summary FROM logs WHERE id=?", (digest,)).fetchone()
                 origin_context = analysis_origin(path, root, digest, before.st_size, json.loads(existing['summary']) if existing else None)
-                managed = archive_import(digest, index, path, signature, origin_context)
+                managed = archive_import(digest, index, path, signature, origin_context, (stream, before))
                 analysis_stream, analysis_metadata = (stream, before) if archive_result is None else opened.enter_context(open_ulog(managed.parent, managed, MAX_IMPORT_FILE_BYTES))
                 if archive_result is not None and digest_file(managed, admitted=analysis_stream) != digest:
                     raise ArchiveImportError("La copie d’archive a changé avant son analyse.")

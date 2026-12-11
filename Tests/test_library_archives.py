@@ -116,6 +116,13 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(result['logs'][0]['droneID'], self.log['droneID'])
         self.assertEqual(set(result['logs'][0]['sourcePaths']), {str(self.original), calls[0]})
 
+    def test_archive_import_reads_the_descriptor_admitted_by_scan(self):
+        with patch.object(archives, 'open_ulog', create=True, side_effect=AssertionError('unexpected second source open')), \
+             patch.object(archives.shutil, 'copyfile', side_effect=AssertionError('unexpected pathname copy')):
+            result = analyzer.scan(self.source, self.library / 'fresh.sqlite', archive_destination=self.destination)
+        self.assertEqual(result['importStats']['archiveCompleted'], 1)
+        self.assertEqual((self.destination / (self.log['id'] + '.ulg')).read_bytes(), self.contents)
+
     def test_removing_sd_after_archive_publication_does_not_interrupt_import(self):
         fresh = self.library / 'fresh.sqlite'
         original_prepare = archives.archive_copy_prepared
@@ -233,11 +240,11 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.original.read_bytes(), self.contents)
 
     def test_source_mutation_during_copy_refuses_publication(self):
-        original_copy = archives.shutil.copyfile
+        original_copy = archives.shutil.copyfileobj
         def mutate(source, target):
             original_copy(source, target)
-            Path(source).write_bytes(b'simulated mutable source')
-        with patch.object(archives.shutil, 'copyfile', side_effect=mutate):
+            self.original.write_bytes(b'simulated mutable source')
+        with patch.object(archives.shutil, 'copyfileobj', side_effect=mutate):
             result = archives.archive_logs(self.database, self.library, self.destination, [self.log['id']])
         self.assertEqual(result['failed'], 1)
         self.assertEqual(list(self.destination.glob('*.ulg')), [])
