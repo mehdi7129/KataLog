@@ -1268,6 +1268,9 @@ struct Workspace06View: View {
                     HStack(spacing: 9) { BentoIcon(symbol: "checkmark.circle", size: 19); Text("Rapport prêt").font(.system(size: 15, weight: .semibold)) }
                     Text("\(quantity(report.logCount, "log")) · \(quantity(report.messageCount, "message")) · révision \(report.revision)")
                         .font(.system(size: 12)).foregroundStyle(palette.secondary)
+                    if let warning = report.permissionWarning {
+                        Label(warning, systemImage: "lock.open").foregroundStyle(palette.secondary)
+                    }
                     HStack(spacing: 9) {
                         Button("Ouvrir le rapport", systemImage: "arrow.up.forward.square") { NSWorkspace.shared.open(report.entryPoint) }
                         Button("Voir les fichiers", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([report.destination]) }

@@ -55,6 +55,7 @@ extension LibraryStore {
         let manifest = ReportScopeManifest.describing(captured, mode: selection == nil ? .full : .flight)
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
+            var warning: String?
             if html {
                 let contents = ReportRenderer.cancellableHTML(captured,
                     manifest: manifest, isCancelled: { Task.isCancelled })
@@ -66,14 +67,15 @@ extension LibraryStore {
             } else {
                 let contents = try ReportRenderer.json(captured, manifest: manifest)
                 try Task.checkCancellation()
-                try contents.write(to: url, options: .atomic)
+                warning = try ReportExportService.publishJSON(contents, to: url)
             }
+            let message = warning ?? "Rapport exporté · \(url.lastPathComponent)"
+            await MainActor.run { self.statusMessage = message }
         }
         exportTask = task
         do { try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
         catch { if error is CancellationError { diagnosticFailure = .cancelled }; throw error }
         diagnosticCompleted = true
-        statusMessage = "Rapport exporté : \(url.lastPathComponent)"
     }
 
     func cancelExport() { statusMessage = "Annulation du rapport…"; exportTask?.cancel() }
@@ -137,7 +139,7 @@ extension LibraryStore {
         catch { if error is CancellationError { diagnosticFailure = .cancelled }; throw error }
         guard let result = lastReportExport else { throw AnalysisError.engine("Le rapport n’a pas été publié.") }
         diagnosticCompleted = true
-        statusMessage = "Rapport publié · \(result.logCount) logs · \(result.messageCount) messages · révision \(result.revision)."
+        statusMessage = result.permissionWarning ?? "Rapport publié · \(result.logCount) logs · \(result.messageCount) messages · révision \(result.revision)."
         return result
     }
 }
