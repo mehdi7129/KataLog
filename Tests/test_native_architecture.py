@@ -151,7 +151,7 @@ class NativeArchitectureTests(unittest.TestCase):
 
     def test_signing_foreign_bundle_only_invokes_inspection_and_signing_tools(self):
         with tempfile.TemporaryDirectory() as directory:
-            app = self.bundle(directory)
+            app = self.bundle(directory, architecture="x86_64")
             calls = []
             def run(arguments, **unused):
                 calls.append(arguments)
