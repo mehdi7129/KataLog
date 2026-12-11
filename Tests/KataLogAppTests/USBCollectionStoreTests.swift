@@ -333,10 +333,7 @@ raise SystemExit(1)
         }
     }
 
-    func testRestartAnalyzesVerifiedUSBCheckpointWithoutOpeningDevice() async throws {
-        let f = try fixture(autoImport: false)
-        defer { f.store.stop(); try? FileManager.default.removeItem(at: f.root) }
-        try await inventory(f.store)
+    private func verifiedCheckpoint(_ f: Fixture) async throws -> (USBLogTransfer, LibraryStore, URL, URL, Data) {
         let device = try XCTUnwrap(f.store.device)
         let sourceRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let root = f.root.appendingPathComponent("real-analysis")
@@ -366,6 +363,179 @@ raise SystemExit(1)
         var transfer = USBLogTransfer(device: device, log: log, destination: root.path, clientID: beta.id)
         transfer.state = "downloaded"; transfer.bytes = Int64(bytes.count); transfer.analysisPending = true
         transfer.localPath = source.path; transfer.sha256 = hash
+        return (transfer, library, engine, source, bytes)
+    }
+
+    func testLegacyExplicitAnalysisAndMissingAnalyzedCopy() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await inventory(f.store)
+        let (job, library, engine, source, bytes) = try await verifiedCheckpoint(f)
+        var legacy = job
+        legacy.analysisPending = nil
+        legacy.clientID = nil
+        let root = library.storageDirectory, checkpoint = root.appendingPathComponent("usb-collection.json")
+        var state = USBCollectionState(); state.queue = [legacy]
+        try JSONEncoder().encode(state).write(to: checkpoint)
+        let store = USBCollectionStore(stateDirectory: root)
+        store.attach(library: library, destination: { root }, autoImport: { true }, clientID: { job.clientID ?? "" })
+        XCTAssertFalse(store.canResume, "Historical copy-only decisions must remain idle.")
+        var availability = await USBLocalCopy.inspect(legacy)
+        XCTAssertEqual(availability, .verified)
+        try FileManager.default.removeItem(at: source)
+        availability = await USBLocalCopy.inspect(legacy)
+        XCTAssertEqual(availability, .unavailable)
+        await store.analyzeCopy(id: job.id)
+        XCTAssertNil(store.queue[0].analysisPending)
+        try bytes.write(to: source)
+        await store.analyzeCopy(id: job.id)
+        await store.waitUntilIdle()
+        let saved = try JSONDecoder().decode(USBCollectionState.self, from: Data(contentsOf: checkpoint))
+        XCTAssertEqual(saved.queue[0].state, "complete", store.errorMessage ?? "")
+        XCTAssertNil(saved.queue[0].clientID)
+        let hash = try XCTUnwrap(job.sha256)
+        // Indexing saves a summary. Opening the detail once saves that
+        // analysis too; the library can later serve both without the ULog.
+        let detail = try await FlightDetailLoader.read(logID: hash, library: library)
+        try FileManager.default.removeItem(at: source)
+        availability = await USBLocalCopy.inspect(saved.queue[0])
+        XCTAssertEqual(availability, .unavailable)
+        let summary = try await AnalysisService.snapshot(database: library.databaseURL, engine: engine, readOnly: true)
+        XCTAssertEqual(summary.logs.map(\.id), [hash])
+        let flight = try await FlightDetailLoader.read(logID: hash, library: library)
+        XCTAssertEqual(flight.id, detail.id)
+        XCTAssertTrue((flight.clientID ?? "").isEmpty)
+    }
+
+    func testReselectingPendingLogPrioritizesItsExistingJobAndKeepsPause() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await inventory(f.store, port: "/dev/cu.synthetic-B")
+        let otherDevice = try XCTUnwrap(f.store.device)
+        try await inventory(f.store)
+        let log = try XCTUnwrap(f.store.logs.first)
+        let device = try XCTUnwrap(f.store.device)
+        let data = Data([85, 76, 111, 103, 1, 18, 53] + Array(repeating: 0, count: 57))
+        let expected = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        var state = USBCollectionState()
+        for source in [otherDevice, device] {
+            var job = USBLogTransfer(device: source, log: log, destination: f.root.path, clientID: source.identity)
+            job.state = "failed"; job.sha256 = expected; job.analysisPending = true
+            job.localPath = f.root.appendingPathComponent("missing").path
+            state.queue.append(job)
+        }
+        let checkpoint = f.root.appendingPathComponent("usb-collection.json")
+        try JSONEncoder().encode(state).write(to: checkpoint)
+        let store = USBCollectionStore(stateDirectory: f.root, collector: f.root.appendingPathComponent("usb_fixture.py"))
+        store.attach(library: f.library, destination: { f.root }, autoImport: { false })
+        try await inventory(store)
+        store.selection = [log.id]; store.enqueueSelected()
+        XCTAssertEqual(store.queue.map(\.id), state.queue.map(\.id))
+        XCTAssertTrue(store.isPaused)
+        XCTAssertFalse(store.isBusy)
+        store.resume(); await store.waitUntilIdle()
+        XCTAssertEqual(store.queue[0].state, "queued")
+        // The fake analyzer deliberately fails, after the reselected controller's download.
+        XCTAssertEqual(store.queue[1].state, "failed")
+        XCTAssertEqual(store.queue[1].analysisPending, true)
+        XCTAssertEqual(store.queue[1].sha256, expected)
+        let calls = try String(contentsOf: f.root.appendingPathComponent("downloads.jsonl"), encoding: .utf8)
+        XCTAssertTrue(calls.contains(device.identity))
+        XCTAssertFalse(calls.contains(otherDevice.identity))
+    }
+
+    func testMissingPendingCopyRepairsSameJobAfterWrongDeviceChangedBytesAndRestart() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await inventory(f.store)
+        let (job, library, engine, source, bytes) = try await verifiedCheckpoint(f)
+        let root = library.storageDirectory, checkpoint = root.appendingPathComponent("usb-collection.json")
+        var state = USBCollectionState(); state.queue = [job]
+        try JSONEncoder().encode(state).write(to: checkpoint)
+        let original = root.appendingPathComponent("simulated-sd")
+        try FileManager.default.moveItem(at: source, to: original)
+        let script = root.appendingPathComponent("collector.py")
+        try #"""
+import hashlib,json,pathlib,sys,time
+base=pathlib.Path(__file__).parent
+job=json.loads((base/'usb-collection.json').read_text())['queue'][0]
+def arg(name): return sys.argv[sys.argv.index(name)+1]
+if sys.argv[1]=='inventory':
+    dev=job['device'].copy()
+    if arg('--device')=='wrong': dev['identity']='uid:0000000000000002'
+    print(json.dumps(dict(event='usb_inventory',device=dev,logs=[job['log']])),flush=True)
+else:
+    assert arg('--identity') == job['device']['identity']
+    assert arg('--expected-sha256') == job['sha256']
+    with (base/'calls').open('a') as calls: calls.write('download\n')
+    if (base/'stall').exists():
+        (base/'started').touch()
+        time.sleep(30)
+    data=(base/'simulated-sd').read_bytes()
+    if not (base/'changed').exists(): pathlib.Path(job['localPath']).write_bytes(data)
+    else: data=data[:-1]+bytes([data[-1]^1])
+    print(json.dumps(dict(event='downloaded',bytes=len(data),localPath=job['localPath'],sha256=hashlib.sha256(data).hexdigest())),flush=True)
+"""#.write(to: script, atomically: true, encoding: .utf8)
+        func reopen() -> USBCollectionStore {
+            let store = USBCollectionStore(stateDirectory: root, collector: script)
+            store.attach(library: library, destination: { root }, autoImport: { false }, clientID: { "CHANGED" })
+            return store
+        }
+        func connect(_ store: USBCollectionStore, _ port: String) async {
+            store.port = port; store.readInventory(); await store.waitUntilIdle()
+            XCTAssertTrue(store.hasCurrentInventory)
+        }
+        func verifyIdentity(_ state: USBCollectionState) {
+            XCTAssertEqual(state.queue.count, 1)
+            let row = state.queue[0]
+            XCTAssertEqual(row.id, job.id); XCTAssertEqual(row.device, job.device)
+            XCTAssertEqual(row.log, job.log); XCTAssertEqual(row.destination, job.destination)
+            XCTAssertEqual(row.sha256, job.sha256); XCTAssertEqual(row.clientID, job.clientID)
+        }
+        func read() throws -> USBCollectionState {
+            try JSONDecoder().decode(USBCollectionState.self, from: Data(contentsOf: checkpoint))
+        }
+        let store = reopen()
+        await connect(store, "wrong")
+        store.resume(); await store.waitUntilIdle()
+        XCTAssertEqual(store.queue[0].state, "failed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("calls").path))
+        await connect(store, "correct")
+        store.selection = [job.log.id]; store.enqueueSelected()
+        let changed = root.appendingPathComponent("changed")
+        try Data().write(to: changed)
+        store.resume(); await store.waitUntilIdle()
+        verifyIdentity(try read())
+        XCTAssertEqual(store.queue[0].state, "failed"); XCTAssertEqual(store.queue[0].analysisPending, true)
+        XCTAssertTrue(store.queue[0].error?.contains("SHA historique") == true)
+        try FileManager.default.removeItem(at: changed)
+        let stall = root.appendingPathComponent("stall")
+        try Data().write(to: stall)
+        store.resume()
+        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("started").path) }
+        verifyIdentity(try read()); XCTAssertEqual(try read().queue[0].analysisPending, true)
+        store.stop(); await store.waitUntilIdle()
+        XCTAssertEqual(try read().queue[0].state, "interrupted")
+        try FileManager.default.removeItem(at: stall)
+        let restarted = reopen()
+        XCTAssertTrue(restarted.isPaused)
+        await connect(restarted, "correct")
+        restarted.resume(); await restarted.waitUntilIdle()
+        let saved = try read()
+        verifyIdentity(saved); XCTAssertEqual(saved.queue[0].state, "complete", restarted.errorMessage ?? "")
+        XCTAssertEqual(saved.queue[0].analysisPending, false)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        let flight = try await AnalysisService.detail(logID: try XCTUnwrap(job.sha256), database: library.databaseURL, engine: engine)
+        XCTAssertEqual(flight.clientID, job.clientID)
+    }
+
+    func testRestartAnalyzesVerifiedUSBCheckpointWithoutOpeningDevice() async throws {
+        let f = try fixture(autoImport: false)
+        defer { f.store.stop(); try? FileManager.default.removeItem(at: f.root) }
+        try await inventory(f.store)
+        let (transfer, library, engine, source, bytes) = try await verifiedCheckpoint(f)
+        let root = library.storageDirectory
+        let hash = try XCTUnwrap(transfer.sha256)
         var state = USBCollectionState(); state.queue = [transfer]
         let checkpoint = root.appendingPathComponent("usb-collection.json")
         try JSONEncoder().encode(state).write(to: checkpoint)
@@ -381,7 +551,7 @@ raise SystemExit(1)
         XCTAssertEqual(persisted.queue.first?.analysisPending, false)
         XCTAssertEqual(persisted.queue.first?.sha256, hash)
         let flight = try await AnalysisService.detail(logID: hash, database: library.databaseURL, engine: engine)
-        XCTAssertEqual(flight.clientID, beta.id)
+        XCTAssertEqual(flight.clientID, transfer.clientID)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
     }
 

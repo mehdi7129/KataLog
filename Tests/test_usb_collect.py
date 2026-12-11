@@ -283,6 +283,40 @@ class USBCollectorTests(unittest.TestCase):
         with self.assertRaisesRegex(usb.CollectionError, 'conservé'):
             self.collect(WireVehicle())
 
+    def test_repair_rejects_changed_bytes_and_preserves_receipt_until_matching_copy(self):
+        target = self.collect(WireVehicle())
+        expected = hashlib.sha256(PAYLOAD).hexdigest()
+        receipt = target.with_name(target.name + '.katalog.json')
+        original = receipt.read_bytes()
+        target.unlink()
+        wrong = WireVehicle(payload=PAYLOAD[:-1] + bytes([PAYLOAD[-1] ^ 1]))
+        with self.assertRaisesRegex(usb.CollectionError, 'SHA historique'), usb.USBSession(wrong) as session:
+            usb.download(session, UID, self.entry(wrong), self.temp.name, expected)
+        self.assertFalse(target.exists())
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertFalse(list(target.parent.glob('*.part')))
+        good = WireVehicle()
+        with usb.USBSession(good) as session:
+            usb.download(session, UID, self.entry(good), self.temp.name, expected)
+        self.assertEqual(target.read_bytes(), PAYLOAD)
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertEqual(self.events()[-1]['sha256'], expected)
+
+    def test_repair_refuses_interrupted_publication_of_other_bytes(self):
+        target = self.collect(WireVehicle())
+        manifest = target.with_name(target.name + '.katalog.json')
+        pending = target.with_name(target.name + '.katalog.pending.json')
+        record = json.loads(manifest.read_text())
+        part = target.with_name(record['transaction']['part'])
+        target.rename(part)
+        manifest.rename(pending)
+        vehicle = WireVehicle()
+        with self.assertRaisesRegex(usb.CollectionError, 'SHA historique'), usb.USBSession(vehicle) as session:
+            usb.download(session, UID, self.entry(vehicle), self.temp.name, '0' * 64)
+        self.assertFalse(target.exists())
+        self.assertEqual(part.read_bytes(), PAYLOAD)
+        self.assertTrue(pending.exists())
+
     def test_identity_changed_after_data_with_same_system_and_log_is_not_published(self):
         vehicle = WireVehicle(fault='switched_after_data')
         with self.assertRaisesRegex(usb.CollectionError, 'identité USB a changé'):

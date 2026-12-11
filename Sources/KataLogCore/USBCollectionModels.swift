@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 public struct USBSerialPort: Codable, Identifiable, Sendable {
@@ -46,4 +48,35 @@ public struct USBCollectionState: Codable, Sendable {
     public var schemaVersion = 1
     public var queue: [USBLogTransfer] = []
     public init() {}
+}
+
+/// On-demand verification for one visible or selected job. The queue never
+/// opens thousands of collection files during startup.
+public enum USBLocalCopy: Sendable {
+    case unavailable, changed, verified
+
+    public static func inspect(_ job: USBLogTransfer, path: String? = nil) async -> Self {
+        guard let location = path ?? job.localPath, let expected = job.sha256 else { return .unavailable }
+        var info = stat()
+        guard lstat(location, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_flags & UInt32(SF_DATALESS) == 0 else { return .unavailable }
+        let descriptor = Darwin.open(location, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard descriptor >= 0 else { return .unavailable }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_flags & UInt32(SF_DATALESS) == 0 else { return .unavailable }
+        guard info.st_size == job.log.size else { return .changed }
+        var digest = SHA256(), size: Int64 = 0
+        do {
+            while let chunk = try file.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                try Task.checkCancellation()
+                size += Int64(chunk.count)
+                guard size <= job.log.size else { return .changed }
+                digest.update(data: chunk)
+            }
+        } catch { return .unavailable }
+        let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        return size == job.log.size && actual == expected ? .verified : .changed
+    }
 }

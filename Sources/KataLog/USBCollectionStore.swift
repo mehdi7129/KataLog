@@ -39,6 +39,8 @@ final class USBCollectionStore: ObservableObject {
     private var storageError: String?
     private var inventoryPort: String?
     private var inventoryBaud: Int?
+    private var generation = 0
+    private var selectedRepairID: String?
 
     var mutationsBlocked: Bool { library?.isReadOnly == true || library?.isMaintainingLibrary == true || library?.isStartupBlocked == true || admissionBlocked() || storageError != nil }
     var hasCurrentInventory: Bool { device != nil && inventoryPort == port && inventoryBaud == baud }
@@ -133,14 +135,27 @@ final class USBCollectionStore: ObservableObject {
 
     func enqueueSelected() {
         guard canAdd, let device, let folder = destination?() else { return }
-        let known = Set(queue.lazy.filter { $0.device.identity == device.identity && $0.destination == folder.path }.map(\.log))
+        let selectedLogs = Set(logs.filter { selection.contains($0.id) })
+        let sameDestination = queue.indices.filter {
+            queue[$0].device.identity == device.identity && queue[$0].destination == folder.path
+        }
+        let known = Set(sameDestination.map { queue[$0].log })
+        let repairs = sameDestination.filter {
+            queue[$0].analysisPending == true && !queue[$0].isActive && selectedLogs.contains(queue[$0].log)
+        }
+        for index in repairs {
+            queue[index].state = "queued"
+            queue[index].error = nil
+        }
+        if let first = repairs.first { selectedRepairID = queue[first].id }
         let client = clientID?() ?? ""
         let additions = logs.filter { selection.contains($0.id) && !known.contains($0) }
             .map { USBLogTransfer(device: device, log: $0, destination: folder.path, clientID: client) }
         queue.append(contentsOf: additions)
         selection = []
         guard persist() else { return }
-        message = "\(additions.count) logs ajoutés à la file USB."
+        message = repairs.isEmpty ? "\(additions.count) logs ajoutés à la file USB."
+            : "\(repairs.count) demandes existantes à reprendre · \(additions.count) nouveaux logs."
         runQueue()
     }
 
@@ -186,10 +201,38 @@ final class USBCollectionStore: ObservableObject {
         if !queue.isEmpty { try save() }
     }
 
-    private func runQueue() {
-        guard !isBusy, !isPaused, !mutationsBlocked else { return }
+    /// Explicitly analyse a copy-only job, or reconnect a pending job to a
+    /// selected ULog. Recheck the bytes before changing its persisted path.
+    func analyzeCopy(id: String, at url: URL? = nil) async {
+        guard !isBusy, !mutationsBlocked, let job = queue.first(where: { $0.id == id }),
+              job.state == "downloaded" || job.analysisPending == true else { return }
+        let originalGeneration = generation
+        let copy = await USBLocalCopy.inspect(job, path: url?.path)
+        guard !Task.isCancelled, !isBusy, !mutationsBlocked, generation == originalGeneration,
+              let index = queue.firstIndex(where: { $0.id == id }),
+              queue[index].state == job.state, queue[index].sha256 == job.sha256,
+              queue[index].localPath == job.localPath else { return }
+        guard copy == .verified else {
+            errorMessage = "Copie USB indisponible ou différente du SHA historique."
+            return
+        }
+        if let url { queue[index].localPath = url.path }
+        queue[index].analysisPending = true
+        queue[index].state = "queued"
+        queue[index].error = nil
+        guard persist() else { return }
+        runQueue(selectedID: id)
+    }
+
+    private func runQueue(selectedID: String? = nil) {
+        guard !isBusy, (!isPaused || selectedID != nil), !mutationsBlocked else { return }
         let identity = hasCurrentInventory ? device?.identity : nil
-        guard let index = queue.firstIndex(where: { $0.state == "queued" && ($0.analysisPending == true || $0.device.identity == identity) }) else {
+        let preferred = selectedID ?? selectedRepairID
+        let preferredIndex = preferred.flatMap { id in queue.firstIndex { $0.id == id && $0.state == "queued" } }
+        guard let index = preferredIndex ?? queue.firstIndex(where: {
+            $0.state == "queued" && (selectedID == nil || $0.id == selectedID)
+                && ($0.analysisPending == true || $0.device.identity == identity)
+        }) else {
             if queue.contains(where: { $0.state == "queued" && $0.device.identity != identity }) {
                 isPaused = true
                 message = "Cet appareil est terminé. Branchez le suivant, lisez ses logs puis reprenez sa file."
@@ -197,20 +240,39 @@ final class USBCollectionStore: ObservableObject {
             return
         }
         let job = queue[index], selectedPort = port, selectedBaud = baud
-        let needsDownload = job.analysisPending != true
-        queue[index].state = needsDownload ? "downloading" : "importing"
-        if needsDownload { queue[index].bytes = 0 }
+        if selectedRepairID == job.id { selectedRepairID = nil }
+        let inventoryMatches = identity == job.device.identity && logs.contains(job.log)
+        queue[index].state = job.analysisPending == true ? "importing" : "downloading"
+        if job.analysisPending != true { queue[index].bytes = 0 }
         queue[index].error = nil
+        errorMessage = nil
         guard persist() else { queue[index].state = "interrupted"; return }
         isBusy = true
         task = Task {
             defer { task = nil; isBusy = false; if persist() { runQueue() } }
             do {
+                var needsDownload = true
+                if job.analysisPending == true {
+                    let availability = await USBLocalCopy.inspect(job)
+                    try Task.checkCancellation()
+                    needsDownload = availability != .verified
+                    if needsDownload {
+                        guard inventoryMatches, job.sha256 != nil else {
+                            throw AnalysisError.engine("Copie USB indisponible ou modifiée. Retrouvez la copie ou reconnectez le même appareil et lisez ses logs.")
+                        }
+                        queue[index].state = "downloading"
+                        queue[index].bytes = 0
+                        guard persist() else { return }
+                    }
+                }
                 if needsDownload {
-                    var received = false
-                    let args = ["download", "--device", selectedPort, "--baud", String(selectedBaud),
+                    var receipt: (path: String, hash: String)?
+                    var args = ["download", "--device", selectedPort, "--baud", String(selectedBaud),
                                 "--identity", job.device.identity, "--log-id", String(job.log.id),
                                 "--time-utc", String(job.log.timeUTC), "--size", String(job.log.size), "--destination", job.destination]
+                    if let expected = job.sha256 {
+                        args += ["--expected-sha256", expected]
+                    }
                     try await consume(args) { event in
                         if event.event == "progress" { queue[index].bytes = min(job.log.size, max(queue[index].bytes, event.bytes ?? 0)) }
                         if event.event == "downloaded" {
@@ -219,11 +281,17 @@ final class USBCollectionStore: ObservableObject {
                                   URL(fileURLWithPath: path).standardizedFileURL.path.hasPrefix(URL(fileURLWithPath: job.destination).standardizedFileURL.path + "/") else {
                                 throw AnalysisError.engine("Confirmation USB incomplète.")
                             }
-                            received = true; queue[index].localPath = path; queue[index].sha256 = hash; queue[index].bytes = job.log.size
+                            guard job.sha256 == nil || job.sha256 == hash else {
+                                throw AnalysisError.engine("Le contenu reçu diffère du SHA historique du log USB.")
+                            }
+                            receipt = (path, hash)
                         }
                     }
-                    guard received else { throw AnalysisError.engine("Aucun fichier USB complet reçu.") }
-                    queue[index].analysisPending = autoImport?() == true
+                    guard let receipt else { throw AnalysisError.engine("Aucun fichier USB complet reçu.") }
+                    queue[index].localPath = receipt.path
+                    queue[index].sha256 = receipt.hash
+                    queue[index].bytes = job.log.size
+                    queue[index].analysisPending = job.analysisPending ?? (autoImport?() == true)
                     queue[index].state = "downloaded"
                     guard persist() else { return }
                 }
@@ -295,6 +363,8 @@ final class USBCollectionStore: ObservableObject {
 
     func reloadAfterRestore() throws {
         guard !isBusy else { throw AnalysisError.engine("La collecte USB est encore active.") }
+        generation += 1
+        selectedRepairID = nil
         invalidateInventory(); storageError = nil; isPaused = true
         do { try load() } catch { storageError = error.localizedDescription; errorMessage = storageError; throw error }
     }
