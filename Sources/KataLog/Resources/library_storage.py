@@ -147,6 +147,7 @@ def validate_config(name, value):
                                {'collectionClientID': str, 'currentBatchID': str, 'concurrentDownloads': int,
                                 'retryLimit': int, 'cachedFileCount': int, 'destinationPreviewFileCount': int,
                                 'inventoryBusyUntil': dict, 'inventoryFailures': dict, 'queuePaused': bool, 'requireAuthenticatedPeer': bool,
+                                'authenticatedCacheScope': str,
                                 **{key: list for key in lists}, 'queueStorageVersion': int})
                 or value.get('queueStorageVersion') not in (None, 1)
                 or any(not all(isinstance(item, str) for item in (value.get(key) or [])) for key in lists)

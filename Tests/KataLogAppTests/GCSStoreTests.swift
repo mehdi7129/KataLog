@@ -978,6 +978,50 @@ else:
         try await store.finishTermination()
     }
 
+    func testEnrolledTLSGatewayCollectsOverBothChannelsAndBindsToHostAfterRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("katalog-tls-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let simulator = Process(), control = Pipe()
+        simulator.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        simulator.arguments = ["-B", tests.appendingPathComponent("gcs_tls_fixture.py").path, root.path]
+        simulator.standardInput = control
+        try simulator.run()
+        defer { try? control.fileHandleForWriting.close(); simulator.waitUntilExit() }
+        let ready = root.appendingPathComponent("ready.json")
+        try await waitUntil { FileManager.default.fileExists(atPath: ready.path) || !simulator.isRunning }
+        struct Ports: Decodable { let mqtt: Int; let https: Int; let ca: String }
+        let ports = try JSONDecoder().decode(Ports.self, from: Data(contentsOf: ready))
+        let collector = tests.deletingLastPathComponent().appendingPathComponent("Sources/KataLog/Resources/gcs_collect.py")
+        let store = GCSStore(storageDirectory: root, collector: collector)
+        store.host = "localhost"; store.autoImport = false
+        try store.configureTLS(certificate: URL(fileURLWithPath: ports.ca), mqttPort: ports.mqtt, httpsPort: ports.https)
+        store.connect()
+        try await waitUntil { store.canCollectAll }
+        await store.collectAll()
+        try await waitUntil { store.queue.first?.state == "downloaded" }
+        let job = try XCTUnwrap(store.queue.first)
+        let local = try XCTUnwrap(job.localPath)
+        XCTAssertTrue(local.contains("/GCS-TLS-"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: local + ".katalog.json"))) as? [String: Any])
+        let source = try XCTUnwrap(manifest["source"] as? [String: Any])
+        let peer = try XCTUnwrap(source["tlsPeer"] as? [String: Any])
+        XCTAssertEqual(peer["host"] as? String, "localhost")
+        XCTAssertEqual(peer["httpsPort"] as? Int, ports.https)
+        XCTAssertEqual(peer["mqttPort"] as? Int, ports.mqtt)
+        XCTAssertEqual(manifest["sha256"] as? String, job.sha256)
+        store.disconnect()
+        try await store.finishTermination()
+        let reopened = await GCSStore.open(in: root)
+        XCTAssertTrue(reopened.requireAuthenticatedPeer)
+        XCTAssertEqual(reopened.queue.first?.id, job.id)
+        reopened.host = "127.0.0.1"; reopened.connect()
+        XCTAssertFalse(reopened.isConnecting)
+        XCTAssertTrue(reopened.errorMessage?.contains("cet hôte") == true)
+        try await reopened.finishTermination()
+    }
+
     func testStrictGCSConfigurationPersistsAndBlocksLegacyDiscovery() async throws {
         let (store, root) = try fixture(mode: "normal", configure: false)
         defer { try? FileManager.default.removeItem(at: root) }

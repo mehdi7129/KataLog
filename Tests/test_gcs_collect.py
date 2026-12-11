@@ -177,7 +177,8 @@ class HTTPHandler(BaseHTTPRequestHandler):
 
 
 class Simulator:
-    def __init__(self):
+    def __init__(self, *, mqtt_tls=None, http_tls=None):
+        self.tls_contexts = (mqtt_tls, http_tls)
         self.fragment = True
         self.reject_subscription = self.traversal = self.raw = False
         self.grow = self.silent = self.redirect = False
@@ -192,7 +193,26 @@ class Simulator:
     def __enter__(self):
         self.mqtt = Server(("127.0.0.1", 0), BrokerHandler)
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), HTTPHandler)
-        for server in (self.mqtt, self.http):
+        for server, context in zip((self.mqtt, self.http), self.tls_contexts):
+            server.wire_prefixes = []
+            if context:
+                accept = server.get_request
+
+                def get_request(accept=accept, context=context, server=server):
+                    client, address = accept()
+                    try:
+                        client.settimeout(5)
+                        first_byte = client.recv(1, socket.MSG_PEEK)
+                        server.wire_prefixes.append(first_byte)
+                        # A plaintext fallback would succeed in the simulator and be visible here.
+                        if first_byte == b"\x16":
+                            client = context.wrap_socket(client, server_side=True)
+                        return client, address
+                    except BaseException:
+                        client.close()
+                        raise
+
+                server.get_request = get_request
             server.sim = self
             threading.Thread(target=server.serve_forever, daemon=True).start()
         self.port, self.http_port = self.mqtt.server_address[1], self.http.server_address[1]

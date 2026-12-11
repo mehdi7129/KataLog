@@ -116,7 +116,7 @@ extension GCSStoreTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("katalog-discovery-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let discovery = try ControlledGCSDiscovery()
-        let store = GCSStore(storageDirectory: root, discoveryEvents: { _, host in discovery.events(host: host) })
+        let store = GCSStore(storageDirectory: root, discoveryEvents: { _, args in discovery.events(host: args[2]) })
         addTeardownBlock { @MainActor in
             store.stopForTermination()
             discovery.releaseAll()

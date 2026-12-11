@@ -20,10 +20,17 @@ final class GCSStore: ObservableObject {
     @Published var host: String {
         didSet {
             if terminationRequested { host = oldValue }
-            else if host != oldValue { cancelPendingDiscoveryReconnect() }
+            else if host != oldValue {
+                cancelPendingDiscoveryReconnect()
+                if requireAuthenticatedPeer && !isApplyingRestoredState &&
+                    transportTrust.cacheScope(for: oldValue) != transportTrust.cacheScope(for: host) {
+                    clearTransportPreview()
+                }
+            }
         }
     }
     @Published private(set) var requireAuthenticatedPeer = false
+    @Published private(set) var transportTrust = GCSTransportTrust()
     @Published private(set) var isConnected = false
     @Published private(set) var isConnecting = false
     @Published private(set) var isBusy = false { didSet { updateCollectionActivity() } }
@@ -108,7 +115,7 @@ final class GCSStore: ObservableObject {
     private var legacyTransfers: [GCSTransfer] = []
     private let initialDestination: URL?
     private let collectorOverride: URL?
-    private let discoveryEvents: (URL, String) -> AsyncThrowingStream<GCSCollectorEvent, Error>
+    private let discoveryEvents: (URL, [String]) -> AsyncThrowingStream<GCSCollectorEvent, Error>
     private let snapshotOverride: (() -> FleetSnapshot)?
     private let importOverride: ((URL, String?) async throws -> FleetSnapshot)?
     private let directoryIssueOverride: (@Sendable (URL) -> String?)?
@@ -357,8 +364,8 @@ final class GCSStore: ObservableObject {
          previewConfiguration: AppPreviewConfiguration = AppPreviewConfiguration(),
          applicationSupportDirectory: URL? = nil,
          inventoryRetryClock: @escaping () -> Date = Date.init,
-         discoveryEvents: @escaping (URL, String) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, host in
-             GCSProcessService.events(script: script, arguments: ["discover", "--host", host, "--port", "1999"])
+         discoveryEvents: @escaping (URL, [String]) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, arguments in
+             GCSProcessService.events(script: script, arguments: arguments)
          }) {
         let base = previewConfiguration.libraryDirectory(storageDirectory: storageDirectory,
                                                         applicationSupportDirectory: applicationSupportDirectory)
@@ -388,6 +395,7 @@ final class GCSStore: ObservableObject {
         var issue: String?
         var dirtyIDs: Set<String> = []
         var indexes: (sources: [GCSTransferSource: Int], ids: [String: Int]) = ([:], [:])
+        var trust = GCSTransportTrust()
         var counts: Result<GCSQueueCounts, Error>?
         var fleet: Result<GCSFleetObservationState, Error>?
         var usb: Result<USBCollectionState?, Error>?
@@ -421,6 +429,8 @@ final class GCSStore: ObservableObject {
                 result.issue = "La file enregistrée n’a pas pu être ouverte. Le fichier original est conservé ; restaurez une sauvegarde avant de collecter."
             }
         }
+        result.trust = GCSTransportTrust.load(in: directory)
+        result.trust.reconcile(&result.state)
         let batch = result.state.currentBatchID ?? UUID().uuidString
         result.state.currentBatchID = batch
         let allowed = Set(result.state.allowedUUIDs.filter(GCSIdentity.isValid).map { $0.uppercased() })
@@ -469,8 +479,8 @@ final class GCSStore: ObservableObject {
                  importer: ((URL, String?) async throws -> FleetSnapshot)? = nil,
                  directoryIssue: (@Sendable (URL) -> String?)? = nil,
                  inventoryRetryClock: @escaping () -> Date = Date.init,
-                 discoveryEvents: @escaping (URL, String) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, host in
-                     GCSProcessService.events(script: script, arguments: ["discover", "--host", host, "--port", "1999"])
+                 discoveryEvents: @escaping (URL, [String]) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, arguments in
+                     GCSProcessService.events(script: script, arguments: arguments)
                  }) {
         self.inventoryRetryClock = inventoryRetryClock
         self.discoveryEvents = discoveryEvents
@@ -486,6 +496,7 @@ final class GCSStore: ObservableObject {
         queueDatabaseURL = base.appendingPathComponent("gcs-queue.sqlite")
         initialDestination = opening.initialDestination
         queueStorageIssue = opening.issue
+        transportTrust = opening.trust
         host = state.host
         collectionClientID = state.collectionClientID
         requireAuthenticatedPeer = state.requireAuthenticatedPeer ?? false
@@ -798,6 +809,8 @@ final class GCSStore: ObservableObject {
         }
         try Task.checkCancellation()
         var state = loaded.0
+        transportTrust = GCSTransportTrust.load(in: stateURL.deletingLastPathComponent())
+        transportTrust.reconcile(&state)
         queueRepository = loaded.1; hasCompleteInMemoryQueue = loaded.1 == nil
         for index in state.queue.indices { state.queue[index].recoverAfterRelaunch() }
         currentBatchID = state.currentBatchID ?? UUID().uuidString
@@ -805,7 +818,7 @@ final class GCSStore: ObservableObject {
         legacyTransfers = state.queue
         queue = state.queue; dirtyTransferIDs = Set(queue.map(\.id))
         rebuildQueueIndexes()
-        host = state.host
+        isApplyingRestoredState = true; host = state.host; isApplyingRestoredState = false
         collectionClientID = state.collectionClientID
         requireAuthenticatedPeer = state.requireAuthenticatedPeer ?? false
         maxConcurrentDownloads = min(4, max(1, state.concurrentDownloads ?? GCSQueuePolicy.maxConcurrentDownloads))
@@ -838,19 +851,59 @@ final class GCSStore: ObservableObject {
         return nil
     }
 
-    func chooseAuthenticatedGCS(_ required: Bool) {
-        guard permitMutation(), discoveryTask == nil, !isConnected, !isConnecting, !isBusy else { return }
-        requireAuthenticatedPeer = required
-        if required { reconnect = false }
+    private var canEditTrust: Bool {
+        permitMutation() && discoveryTask == nil && !isConnected && !isConnecting && !isBusy && !isInventoryBusy
+    }
+
+    private func saveTrust(_ policy: GCSTransportTrust) throws {
+        try policy.save(in: stateURL.deletingLastPathComponent())
+        transportTrust = policy
+        requireAuthenticatedPeer = policy.required
+        reconnect = false
+        controlRevision &+= 1
+        pendingAttachmentReconnect = false
+        clearTransportPreview()
+        errorMessage = nil
         persist()
+    }
+
+    private func clearTransportPreview() {
+        inventoryRetries.removeAll()
+        invalidateManualInventories()
+        selectedFileIDs = []; files = []
+        currentBatchID = UUID().uuidString
+        cachedFileCount = 0; destinationPreviewFileCount = nil
+        expectedInventoryUUIDs = []; completedInventoryUUIDs = []; inventoryFailures = [:]; inventoryErrors = []
+        refreshQueueCounts()
+    }
+
+    func chooseAuthenticatedGCS(_ required: Bool) {
+        guard canEditTrust else { return }
+        var policy = transportTrust
+        policy.required = required
+        do { try saveTrust(policy) } catch { errorMessage = error.localizedDescription }
+    }
+
+    func configureTLS(certificate: URL, mqttPort: Int = 1999, httpsPort: Int = 8080) throws {
+        guard canEditTrust else { throw AnalysisError.unavailable("Déconnectez la GCS avant de modifier son autorité.") }
+        var policy = transportTrust
+        policy.required = true
+        policy.endpoint = try GCSTransportTrust.endpoint(certificate: certificate, host: host, mqttPort: mqttPort, httpsPort: httpsPort)
+        try saveTrust(policy)
+    }
+
+    private func transportArguments(for host: String) throws -> [String] {
+        guard requireAuthenticatedPeer else { return ["--port", "1999", "--http-port", "8080"] }
+        guard let peer = transportTrust.endpoint else {
+            throw AnalysisError.unavailable("Authentification GCS requise. Choisissez l’autorité TLS pour cet hôte.")
+        }
+        return try peer.arguments(for: host)
     }
 
     func connect() {
         guard permitMutation() else { return }
-        guard !requireAuthenticatedPeer else {
-            errorMessage = "Authentification GCS requise. Cette version du protocole Drotek ne fournit pas de preuve d’identité."
-            return
-        }
+        let transport: [String]
+        do { transport = try transportArguments(for: host) } catch { errorMessage = error.localizedDescription; return }
         pendingAttachmentReconnect = false
         guard discoveryTask == nil || discoveryTask?.isCancelled == true else { return }
         let value = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -881,7 +934,7 @@ final class GCSStore: ObservableObject {
             }
             while !Task.isCancelled {
                 do {
-                    for try await event in self.discoveryEvents(script, value) {
+                    for try await event in self.discoveryEvents(script, ["discover", "--host", value] + transport) {
                         try Task.checkCancellation()
                         switch event.event {
                         case "connection":
@@ -918,7 +971,13 @@ final class GCSStore: ObservableObject {
                                 }
                                 self.persist(); self.runQueue()
                             }
-                        case "error": self.errorMessage = event.message
+                        case "error":
+                            self.errorMessage = event.message
+                            if self.requireAuthenticatedPeer && event.retryable == false {
+                                self.reconnect = false; self.persist()
+                                self.statusMessage = "Connexion TLS refusée."
+                                return
+                            }
                         default: break
                         }
                     }
@@ -1173,7 +1232,7 @@ final class GCSStore: ObservableObject {
                 var expectedTotal: Int?
                 var nextPage = 0
                 var pages: [GCSLogFile] = []
-                for try await event in GCSProcessService.events(script: script, arguments: ["inventory", "--host", host, "--port", "1999", "--uuid", uuid, "--destination", destination], writerLibrary: library?.storageDirectory) {
+                for try await event in GCSProcessService.events(script: script, arguments: ["inventory", "--host", host, "--uuid", uuid, "--destination", destination] + (try transportArguments(for: host)), writerLibrary: library?.storageDirectory) {
                     try Task.checkCancellation()
                     if event.event == "error" { retryable = event.retryable ?? true; throw AnalysisError.engine(event.message ?? "Impossible de lister les logs.") }
                     guard event.uuid == uuid else { continue }
@@ -1674,9 +1733,9 @@ final class GCSStore: ObservableObject {
             let reservedBytes = Self.reservedDownloadBytes(for: job, active: transferTasks.keys.compactMap { activeID in
                 queueIDIndex[activeID].map { queue[$0] }
             })
-            let args = ["download", "--host", job.host, "--port", "1999", "--http-port", "8080", "--uuid", job.droneUUID,
+            let args = ["download", "--host", job.host, "--uuid", job.droneUUID,
                         "--remote", job.remotePath, "--size", String(job.size), "--destination", job.destination,
-                        "--reserved-bytes", String(reservedBytes)]
+                        "--reserved-bytes", String(reservedBytes)] + (try transportArguments(for: job.host))
             for try await event in GCSProcessService.events(script: script, arguments: args, writerLibrary: library?.storageDirectory) {
                 try Task.checkCancellation()
                 if event.event == "error" { retryable = event.retryable == true; throw AnalysisError.engine(event.message ?? "Échec de la collecte.") }
@@ -1931,6 +1990,7 @@ final class GCSStore: ObservableObject {
     private func configurationSnapshot() -> GCSCollectionState {
         var state = GCSCollectionState(downloadDirectory: downloadDirectory.path)
         state.collectionClientID = collectionClientID
+        state.authenticatedCacheScope = requireAuthenticatedPeer ? transportTrust.cacheScope(for: host) : nil
         state.requireAuthenticatedPeer = requireAuthenticatedPeer
         state.concurrentDownloads = maxConcurrentDownloads; state.retryLimit = retryLimit
         state.host = host; state.allowedUUIDs = allowedUUIDs; state.autoImport = autoImport

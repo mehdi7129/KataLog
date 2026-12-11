@@ -40,6 +40,28 @@ class StorageTests(unittest.TestCase):
         (self.library / 'import-options.json').write_text(json.dumps({'schemaVersion': 1, 'archiveDirectory': str(self.root / 'chosen-archive')}))
         self.destination = self.root / 'backup.zip'
 
+    def test_tls_trust_is_local_to_this_library_and_cannot_be_enrolled_by_restore(self):
+        profile = 'gcs-local-trust.json'
+        (self.library / profile).write_text('{"required":true,"endpoint":{"host":"source.local"}}')
+        config = self.library / 'gcs-collection.json'
+        settings = dict(json.loads(config.read_text()), requireAuthenticatedPeer=True, authenticatedCacheScope='source-scope')
+        config.write_text(json.dumps(settings))
+        storage.backup(self.library, self.destination)
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertFalse(any(profile in name for name in archive.namelist()))
+        target = self.root / 'fresh'
+        storage.restore(self.destination, target)
+        self.assertTrue(json.loads((target / config.name).read_text())['requireAuthenticatedPeer'])
+        self.assertFalse((target / profile).exists())
+        prior = b'{"required":true,"endpoint":{"host":"local.local"}}'
+        (target / profile).write_bytes(prior)
+        storage.restore(self.destination, target)
+        self.assertEqual((target / profile).read_bytes(), prior)
+        settings['authenticatedCacheScope'] = 27
+        config.write_text(json.dumps(settings))
+        with self.assertRaises(ValueError):
+            storage.backup(self.library, self.destination)
+
     def test_backup_cannot_replace_unindexed_ulog_but_replaces_zip_privately(self):
         path = self.root / 'unindexed.ulg'
         path.write_bytes(b'ULog fixture outside the catalogue')

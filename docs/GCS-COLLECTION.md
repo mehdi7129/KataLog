@@ -13,19 +13,13 @@ modifie ni firmware, paramètres ni fichiers distants.
 
 ## Confiance de la connexion
 
-Le protocole présent dans le dépôt utilise MQTT sur TCP et un téléchargement
-HTTP. L’UUID du drone vient du pair distant. Les contrôles de chemin, taille,
-en-tête ULog et SHA-256 local vérifient la copie enregistrée.
+Le mode historique utilise MQTT sur TCP et HTTP. Réservez-le à un réseau de confiance. Pour authentifier une GCS ou une passerelle compatible Drotek sous TLS, déconnectez la collecte, saisissez le nom DNS de la passerelle et activez **Exiger une GCS authentifiée**. Saisissez les ports MQTT TLS et HTTPS (1999 et 8080 par défaut), puis cliquez sur **Choisir l’autorité TLS…** et ouvrez le certificat public X.509 de votre autorité au format PEM ou DER. Les deux services doivent présenter, pour ce nom, des certificats valides issus de cette autorité. Une adresse IP nécessite un certificat contenant cette adresse IP dans ses noms alternatifs (SAN).
 
-Utilisez le mode historique sur un réseau de confiance. **Exiger une GCS
-authentifiée** enregistre un choix persistant et refuse la connexion à ce
-protocole avant la découverte. La file et ses destinations sont conservées.
+**Connecter** utilise cette autorité pour le contrôle MQTT et pour chaque copie HTTPS. Le client exige TLS 1.2 ou plus récent, contrôle le nom de l’hôte et refuse les redirections. Une autorité absente, un certificat refusé ou un autre nom d’hôte bloquent le parcours concerné. Le passage au protocole historique demande de désactiver explicitement l’option. Le choix de l’autorité reste local à cette bibliothèque sur ce Mac. Lors d’une restauration sur une autre installation, le mode strict requiert une nouvelle sélection du certificat.
 
-Le futur adaptateur authentifié devra vérifier une clé ou un certificat épinglé
-avant la découverte. Il devra lier le manifeste du fichier à la session de contrôle
-et vérifier UUID, chemin, taille et SHA-256 avant la publication locale. La GCS ou
-une passerelle de confiance doit fournir le transport authentifié et ce manifeste.
-Les messages MQTT et les routes HTTP actuels ne fournissent pas ces preuves.
+Dans la destination, les copies TLS sont rangées sous `GCS-TLS-…`. Le sous-dossier, les manifestes et les reprises sont liés au nom, aux deux ports et à l’empreinte de l’autorité. Un changement d’autorité ou de port impose une nouvelle vérification de l’inventaire et une nouvelle collecte si cette identité de connexion n’a encore aucune copie. Les anciennes copies restent disponibles dans leur dossier d’origine.
+
+TLS authentifie la GCS ou la passerelle à laquelle le Mac se connecte. La taille, l’en-tête ULog et le SHA-256 local vérifient la copie reçue. Le protocole Drotek historique ne fournit ni signature émise par le drone ni manifeste de fichier signé indépendamment de la connexion. Avec une passerelle, la protection de son lien avec la GCS relève de son déploiement.
 
 ## Comportement de l'app
 
