@@ -195,6 +195,8 @@ if cmd=='inventory':
         with (root/'inventory-trace.jsonl').open('a') as trace:
             trace.write(json.dumps(dict(uuid=u,time=time.time()))+'\n')
     if mode=='slow-inventory': time.sleep(2)
+    if mode=='destination-cache':
+        while (pathlib.Path(arg('--destination'))/'hold-inventory').exists(): time.sleep(.01)
     if mode=='inventory-error' and u==ids[1]:
         emit('error',message='simulated missing inventory',retryable=False);sys.exit(1)
     files=[]
@@ -1218,9 +1220,15 @@ else:
                        "Returning to a verified destination must not download the same logs again.")
     }
 
-    func testDestinationWithPartialCacheNeverReportsUpToDateAfterRestart() async throws {
+    private func destinationSettings(_ root: URL) throws -> GCSCollectionState {
+        try JSONDecoder().decode(GCSCollectionState.self, from: Data(contentsOf: root.appendingPathComponent("gcs-settings.json")))
+    }
+
+    private func partialCacheFixture() async throws -> (GCSStore, URL, URL) {
         let (store, root) = try fixture(mode: "destination-cache")
-        defer { store.stopCollection(); store.disconnect(); try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { @MainActor in
+            store.stopCollection(); store.disconnect(); try? FileManager.default.removeItem(at: root)
+        }
         let originalDestination = store.downloadDirectory
         try await waitUntil { store.canCollectAll }
         await store.collectAll()
@@ -1231,6 +1239,12 @@ else:
         try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: false)
         let cachedName = first + "a.ulg.cache"
         try FileManager.default.copyItem(at: originalDestination.appendingPathComponent(cachedName), to: partial.appendingPathComponent(cachedName))
+        return (store, root, partial)
+    }
+
+    func testDestinationWithPartialCacheNeverReportsUpToDateAfterRestart() async throws {
+        let (store, root, partial) = try await partialCacheFixture()
+        let batchBefore = try destinationSettings(root).currentBatchID
         try await store.setDownloadDirectory(partial)
         try await waitUntil { !store.isBusy && store.files.count == 2 }
         XCTAssertEqual(store.cachedFileCount, 1)
@@ -1238,11 +1252,43 @@ else:
         XCTAssertEqual(store.collectionFraction, 0)
         XCTAssertTrue(store.batchStatusMessage.contains("1 log à collecter"))
         XCTAssertEqual(store.files.filter { !$0.isDownloaded }.count, 1)
+        try await store.finishTermination()
+        let saved = try destinationSettings(root)
+        XCTAssertEqual(saved.downloadDirectory, partial.path)
+        XCTAssertNotEqual(saved.currentBatchID, batchBefore)
+        XCTAssertNotNil(saved.currentBatchID)
+        XCTAssertEqual(saved.cachedFileCount, 1)
+        XCTAssertEqual(saved.destinationPreviewFileCount, 2)
         let restored = GCSStore(storageDirectory: root)
+        XCTAssertEqual(restored.downloadDirectory.path, partial.path)
         XCTAssertEqual(restored.cachedFileCount, 1)
         XCTAssertEqual(restored.destinationPreviewFileCount, 2)
         XCTAssertEqual(restored.collectionFraction, 0)
         XCTAssertTrue(restored.batchStatusMessage.contains("à collecter"))
+    }
+
+    func testPartialDestinationCheckpointBeforeInventoryPublication() async throws {
+        let (store, root, partial) = try await partialCacheFixture()
+        let gate = partial.appendingPathComponent("hold-inventory")
+        try Data().write(to: gate)
+        let ids = Set(store.queue.map(\.id))
+        let previousBatch = try destinationSettings(root).currentBatchID
+        try await store.setDownloadDirectory(partial)
+        let saved = try destinationSettings(root)
+        let reopened = GCSStore(storageDirectory: root)
+        XCTAssertNotEqual(saved.currentBatchID, previousBatch)
+        XCTAssertNotNil(saved.currentBatchID)
+        XCTAssertEqual(reopened.downloadDirectory.path, partial.path)
+        XCTAssertEqual(saved.cachedFileCount, 0)
+        XCTAssertNil(saved.destinationPreviewFileCount)
+        XCTAssertEqual(reopened.cachedFileCount, 0)
+        XCTAssertNil(reopened.destinationPreviewFileCount)
+        XCTAssertEqual(reopened.collectionFraction, 0)
+        XCTAssertTrue(reopened.batchStatusMessage.contains("Collectez"))
+        XCTAssertEqual(Set(reopened.queue.map(\.id)), ids)
+        try FileManager.default.removeItem(at: gate)
+        try await waitUntil { !store.isBusy && store.destinationPreviewFileCount == 2 }
+        try await store.finishTermination()
     }
 
     func testUnchangedOrUnsavedDestinationKeepsCompletedProgress() async throws {

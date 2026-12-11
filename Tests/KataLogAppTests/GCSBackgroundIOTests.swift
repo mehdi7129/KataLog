@@ -43,21 +43,40 @@ final class GCSBackgroundIOTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let count = 50_000, uuid = "0102030405060708090A0B0C", batch = "synthetic-open"
-        let gcsURL = root.appendingPathComponent("gcs-queue.sqlite")
-        do {
-            let repository = try GCSQueueRepository(url: gcsURL)
-            let transfers = (0..<count).map { index in
-                var job = GCSTransfer(droneUUID: uuid, remotePath: "/fs/microsd/log/\(index).ulg",
-                    size: 64, host: "127.0.0.1", destination: root.path)
-                job.batchID = batch
-                return job
+        let clock = ProcessInfo.processInfo
+        for pending in [0, 250, count] {
+            let directory = root.appendingPathComponent("gcs-\(pending)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            do {
+                let repository = try GCSQueueRepository(url: directory.appendingPathComponent("gcs-queue.sqlite"))
+                let transfers = (0..<count).map { index in
+                    var job = GCSTransfer(droneUUID: uuid, remotePath: "/fs/microsd/log/\(index).ulg",
+                        size: 64, host: "127.0.0.1", destination: directory.path)
+                    job.batchID = batch
+                    if index >= pending {
+                        job.state = "complete"
+                        job.completedBytes = job.size
+                    }
+                    return job
+                }
+                try repository.migrateLegacy(transfers)
             }
-            try repository.migrateLegacy(transfers)
+            var state = GCSCollectionState(downloadDirectory: directory.path)
+            state.allowedUUIDs = [uuid]; state.currentBatchID = batch; state.queueStorageVersion = 1
+            state.queuePaused = true; state.reconnect = false
+            try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("gcs-settings.json"))
+            let start = clock.systemUptime
+            let store = GCSStore(storageDirectory: directory)
+            let retryable = store.retryableCount
+            let elapsed = (clock.systemUptime - start) * 1000
+            XCTAssertEqual(retryable, pending)
+            XCTAssertTrue(store.isQueuePaused)
+            XCTAssertFalse(store.isConnected)
+            XCTAssertEqual(store.queue.count, pending + min(count - pending, 200))
+            XCTAssertEqual(store.batchProgress.totalCount, count)
+            if pending > 0 { XCTAssertEqual(store.queue.first?.remotePath, "/fs/microsd/log/0.ulg") }
+            print("GCS_FIRST_INTERACTION jobs=\(count) pending=\(pending) retained=\(store.queue.count) readMs=\(elapsed)")
         }
-        var gcs = GCSCollectionState(downloadDirectory: root.path)
-        gcs.allowedUUIDs = [uuid]; gcs.currentBatchID = batch; gcs.queueStorageVersion = 1
-        gcs.queuePaused = true
-        try JSONEncoder().encode(gcs).write(to: root.appendingPathComponent("gcs-settings.json"))
         let device = try JSONDecoder().decode(USBLogDevice.self, from: Data("""
             {"identity":"uid:0000000000000001","systemID":1,"componentID":1,"label":"Synthetic"}
             """.utf8))
@@ -65,26 +84,25 @@ final class GCSBackgroundIOTests: XCTestCase {
             (0..<count).map { ["id": $0, "timeUTC": 1_700_000_000, "size": 64] }))
         var usb = USBCollectionState()
         usb.queue = logs.map { USBLogTransfer(device: device, log: $0, destination: root.path, clientID: "synthetic") }
+        usb.queue[count - 1].clientID = "retained"
         let usbURL = root.appendingPathComponent("usb-collection.json")
         try JSONEncoder().encode(usb).write(to: usbURL)
-        let clock = ProcessInfo.processInfo
-        let gcsStart = clock.systemUptime
-        let gcsStore = GCSStore(storageDirectory: root)
-        XCTAssertEqual(gcsStore.retryableCount, count)
-        XCTAssertTrue(gcsStore.isQueuePaused)
-        let gcsMilliseconds = (clock.systemUptime - gcsStart) * 1000
         let usbStart = clock.systemUptime
         let usbStore = USBCollectionStore(stateDirectory: root)
         XCTAssertEqual(usbStore.pendingCount, count)
         XCTAssertTrue(usbStore.isPaused)
         let usbMilliseconds = (clock.systemUptime - usbStart) * 1000
         let writeStart = clock.systemUptime
-        try usbStore.reconcileClientAttributions(validIDs: [])
+        try usbStore.reconcileClientAttributions(validIDs: ["retained"])
         let writeMilliseconds = (clock.systemUptime - writeStart) * 1000
         let reread = try JSONDecoder().decode(USBCollectionState.self, from: Data(contentsOf: usbURL))
         XCTAssertEqual(reread.queue.count, count)
-        XCTAssertTrue(reread.queue.allSatisfy { $0.clientID == "" })
-        print("COLLECTION_FIRST_INTERACTION jobs=\(count) gcsReadMs=\(gcsMilliseconds) usbReadMs=\(usbMilliseconds) usbWriteMs=\(writeMilliseconds)")
+        XCTAssertTrue(reread.queue.dropLast().allSatisfy { $0.clientID == "" })
+        XCTAssertEqual(reread.queue.last?.clientID, "retained")
+        let reopened = USBCollectionStore(stateDirectory: root)
+        XCTAssertEqual(reopened.queue.map(\.id), usb.queue.map(\.id))
+        XCTAssertEqual(reopened.queue.map(\.clientID), reread.queue.map(\.clientID))
+        print("COLLECTION_FIRST_INTERACTION jobs=\(count) usbReadMs=\(usbMilliseconds) usbWriteMs=\(writeMilliseconds)")
     }
 
     func testLargeQueueStopPersistsWithoutBlockingMainActorAndReopensStopped() async throws {
