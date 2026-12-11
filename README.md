@@ -53,8 +53,7 @@ Les transferts peuvent avancer sur plusieurs drones, avec un fichier à la fois
 par drone. **Mettre en pause** termine les fichiers actifs ; **Arrêter** interrompt
 la collecte locale. Les fichiers vérifiés peuvent être analysés automatiquement.
 
-Le protocole Drotek historique utilise MQTT et HTTP sur le réseau local.
-L’option **Exiger une GCS authentifiée** bloque ce protocole avant la connexion.
+Le protocole Drotek historique utilise MQTT et HTTP sur le réseau local. Pour une GCS ou passerelle équipée de TLS, activez **Exiger une GCS authentifiée**, sélectionnez son autorité de certification et renseignez son nom et ses ports. L’app vérifie le certificat de l’hôte pour la connexion MQTT et le transfert HTTPS. Une GCS équipée du seul protocole historique requiert le mode compatible sur un réseau de confiance.
 
 [Collecte réseau, reprise et limites](docs/GCS-COLLECTION.md)
 
