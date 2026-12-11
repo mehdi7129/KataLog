@@ -116,7 +116,7 @@ def validate_candidate_bundle(app, architecture, release_tag, root=ROOT):
     if architecture != 'arm64':
         raise ValueError('Signed qualification requires Apple Silicon (arm64).')
     expected = dict(CFBundleIdentifier='com.mehdiguiard.katalog', CFBundleShortVersionString=version,
-                    CFBundleVersion=build, KatalogArchitecture=architecture, KatalogUpdateChannel='stable',
+                    CFBundleVersion=build, KatalogArchitecture=architecture, LSMinimumSystemVersion='27.0', KatalogUpdateChannel='stable',
                     KatalogUpdatesEnabled=True,
                     SUFeedURL='https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/' + 'stable/appcast.xml',
                     SUPublicEDKey=(root / 'updates/stable/public-key.txt').read_text().strip())
@@ -128,6 +128,8 @@ def validate_candidate_bundle(app, architecture, release_tag, root=ROOT):
     manifest = json.loads((app / 'Contents/Helpers/KataLogEngine.app/Contents/Resources/runtime-manifest.json').read_text())
     if manifest.get('architecture') != architecture:
         raise ValueError('Final helper architecture differs from the selected asset.')
+    if manifest.get('minimumMacOS') != '27.0':
+        raise ValueError('Final helper macOS minimum differs from the selected target.')
     sources = {path.name: sha256(path) for path in (root / 'Sources/KataLog/Resources').glob('*.py')}
     bundled_sources = {path.name: sha256(path) for path in (app / 'Contents/Resources').glob('*.py')}
     requirements = {name: sha256(root / name) for name in ('requirements-runtime.txt', 'requirements-runtime-build.txt')}

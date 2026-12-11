@@ -315,7 +315,7 @@ class DistributionRecipeTests(unittest.TestCase):
                       SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False, SUAllowsAutomaticUpdates=False,
                       SUEnableSystemProfiling=False, SUEnableJavaScript=False, SUSignedFeedFailureExpirationInterval=0,
                       SUPublicEDKey=base64.b64encode(bytes(range(1, 33))).decode())
-        for architecture, suffix in (("arm64", ""), ("x86_64", "-intel")):
+        for architecture, suffix in (("arm64", ""),):
             for channel in ("stable", "staging"):
                 active = dict(secure, KatalogArchitecture=architecture, KatalogUpdateChannel=channel,
                               SUFeedURL="https://example.org/repository/updates/" + channel + suffix + "/appcast.xml")

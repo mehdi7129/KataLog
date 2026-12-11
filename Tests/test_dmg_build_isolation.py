@@ -22,48 +22,32 @@ with patch.dict(sys.modules, {"dmgbuild": types.ModuleType("dmgbuild")}):
 
 
 class DMGBuildIsolationTests(unittest.TestCase):
-    def test_foreign_dmg_requires_explicit_skip_and_never_executes_its_helper(self):
+    def test_intel_dmg_is_refused_before_signing_or_executing_its_helper(self):
         with tempfile.TemporaryDirectory(prefix="katalog-foreign-dmg-") as temporary:
             root = Path(temporary)
             app = root / "KataLog.app"
             (app / "Contents").mkdir(parents=True)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
-                KatalogBundledEngineRequired=True, KatalogArchitecture="x86_64",
+                KatalogBundledEngineRequired=True, LSMinimumSystemVersion='27.0', KatalogArchitecture="x86_64",
                 CFBundleShortVersionString="0.9.0", CFBundleVersion="28")))
             manifest = app / builder.distribution.HELPER_MANIFEST
             manifest.parent.mkdir(parents=True)
             manifest.write_text(json.dumps({'architecture': 'x86_64'}))
             output = root / "intel.dmg"
 
-            @contextmanager
-            def mounted(*args, **kwargs):
-                mount = root / "mounted"
-                mount.mkdir()
-                shutil.copytree(app, mount / app.name)
-                (mount / "Applications").symlink_to('/Applications')
-                yield mount
-
-            def image(destination, name, settings):
-                Path(destination).write_bytes(b'Synthetic Intel image')
-
             with patch.object(builder.distribution.platform, 'machine', return_value='arm64'), \
-                 patch.object(builder.subprocess, 'run') as command, \
-                 patch.object(builder.dmgbuild, 'build_dmg', create=True, side_effect=image), \
-                 patch.object(builder.dmg_mount, 'readonly_mount', side_effect=mounted):
-                with self.assertRaisesRegex(builder.distribution.CheckError, 'native matching Mac'):
+                 patch.object(builder.subprocess, 'run') as command:
+                with self.assertRaises(builder.distribution.CheckError):
                     builder._build_local(app, output, '-')
                 command.assert_not_called()
-                result = builder._build_local(app, output, '-', skip_runtime=True)
-            self.assertEqual(result['architecture'], 'x86_64')
-            self.assertEqual(result['runtimeExecution'], 'skipped-cross-architecture')
-            self.assertFalse(any('--katalog-runtime-info' in call.args[0] for call in command.call_args_list))
+                self.assertFalse(output.exists())
 
     def test_signed_build_defers_native_execution_and_records_notary_input(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             mounted = root / 'mounted'
             app = mounted / 'KataLog.app'
-            info = dict(KatalogBundledEngineRequired=True, KatalogArchitecture=platform.machine(),
+            info = dict(KatalogBundledEngineRequired=True, LSMinimumSystemVersion='27.0', KatalogArchitecture=platform.machine(),
                         CFBundleShortVersionString='0.9.1', CFBundleVersion='29')
             manifest = app / builder.distribution.HELPER_MANIFEST
             manifest.parent.mkdir(parents=True)
@@ -101,7 +85,7 @@ class DMGBuildIsolationTests(unittest.TestCase):
             app = Path(temporary) / "KataLog.app"
             (app / "Contents").mkdir(parents=True)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
-                KatalogBundledEngineRequired=True, KatalogArchitecture=platform.machine(), CFBundleShortVersionString="0.6.0", CFBundleVersion="8")))
+                KatalogBundledEngineRequired=True, LSMinimumSystemVersion='27.0', KatalogArchitecture=platform.machine(), CFBundleShortVersionString="0.6.0", CFBundleVersion="8")))
             manifest = app / builder.distribution.HELPER_MANIFEST
             manifest.parent.mkdir(parents=True)
             manifest.write_text(json.dumps({'architecture': platform.machine()}))

@@ -35,34 +35,45 @@ class PromotionTests(unittest.TestCase):
             receipt[suffix + 'Bytes'] = path.stat().st_size
         self.args = (self.root, self.root, tag, commit, receipt['zipSHA256'], receipt['dmgSHA256'], '20', '2')
         (self.root / 'provenance.json').write_text(json.dumps(proof))
-        for major in ('15', '26'):
-            host = dict(architecture='arm64', pythonArchitecture='arm64', macOS=major + '.1',
+        for replica in ('a', 'b'):
+            host = dict(architecture='arm64', pythonArchitecture='arm64', macOS='27.1',
                         rosetta=False, bootSessionUUID=str(uuid4()), instanceScope='20',
-                        instanceSHA256=sha256(('machine-' + major).encode()).hexdigest())
-            folder = self.root / ('smoke-arm64-macos-' + major)
+                        instanceSHA256=sha256(('machine-' + replica).encode()).hexdigest())
+            folder = self.root / ('smoke-arm64-macos-27-' + replica)
             folder.mkdir()
             (folder / 'native-host.json').write_text(json.dumps(host))
             (folder / 'summary.json').write_text(json.dumps(dict(receipt, nativeHost=host)))
 
     def test_exact_receipts_generate_self_contained_predicate(self):
         predicate = module.promotion(*self.args)
-        self.assertEqual([r['nativeHost']['macOS'] for r in predicate['qualification']], ['15.1', '26.1'])
+        self.assertEqual([r['nativeHost']['macOS'] for r in predicate['qualification']], ['27.1', '27.1'])
         self.assertEqual(predicate['containers']['zip']['sha256'], self.args[4])
         self.assertEqual(predicate['containers']['dmg']['bytes'], 3)
 
     def test_incomplete_or_duplicated_host_receipts_are_rejected(self):
-        first = self.root / 'smoke-arm64-macos-15'
-        second = self.root / 'smoke-arm64-macos-26'
+        first = self.root / 'smoke-arm64-macos-27-a'
+        second = self.root / 'smoke-arm64-macos-27-b'
         (second / 'native-host.json').unlink()
         with self.assertRaises(FileNotFoundError):
             module.promotion(*self.args)
         for file in ('summary.json', 'native-host.json'):
             (second / file).write_bytes((first / file).read_bytes())
-        with self.assertRaisesRegex(ValueError, 'macOS 26'):
+        with self.assertRaisesRegex(ValueError, 'distinct native runner instances'):
             module.promotion(*self.args)
 
+    def test_old_and_future_macos_receipts_are_rejected(self):
+        target = self.root / 'smoke-arm64-macos-27-a'
+        receipt = json.loads((target / 'summary.json').read_text())
+        host = receipt['nativeHost']
+        for version in ('26.9.9', '28.0', '27.invalid'):
+            host['macOS'] = version
+            (target / 'native-host.json').write_text(json.dumps(host))
+            (target / 'summary.json').write_text(json.dumps(receipt))
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, 'macOS 27'):
+                module.promotion(*self.args)
+
     def test_two_boots_and_system_versions_on_the_same_instance_are_rejected(self):
-        first, second = (self.root / ('smoke-arm64-macos-' + version) for version in ('15', '26'))
+        first, second = (self.root / ('smoke-arm64-macos-27-' + replica) for replica in ('a', 'b'))
         host = json.loads((second / 'native-host.json').read_text())
         other = json.loads((first / 'native-host.json').read_text())
         self.assertNotEqual(host['bootSessionUUID'], other['bootSessionUUID'])
@@ -75,7 +86,7 @@ class PromotionTests(unittest.TestCase):
             module.promotion(*self.args)
 
     def test_substituted_product_or_container_or_ci_attempt_is_rejected(self):
-        path = self.root / 'smoke-arm64-macos-15/summary.json'
+        path = self.root / 'smoke-arm64-macos-27-a/summary.json'
         original = json.loads(path.read_text())
         for field, replacement in [('commit', 'a' * 40), ('runAttempt', '1'), ('dmgBytes', 4),
                                    ('zipSHA256', '0' * 64), ('verifiedBundleManifests', {})]:
