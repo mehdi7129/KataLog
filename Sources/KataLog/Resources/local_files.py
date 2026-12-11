@@ -1,5 +1,6 @@
 """Local file helpers shared by analysis and storage. No cloud hydration."""
 import contextlib
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import stat as stat_module
 import sys
 import tempfile
+import time
 
 CLOUD_SOURCE_DETAIL = ("Fichier présent dans le cloud, mais non téléchargé sur ce Mac. "
                        "Dans le Finder, utilisez « Télécharger » sur le fichier ou son dossier. "
@@ -59,14 +61,78 @@ def _open_under(root, path):
         os.close(directory)
 
 
+class ImportLimitError(ValueError):
+    """Stop this import at its latest complete file transaction."""
+
+
+_current_import = ContextVar("katalog_import", default=None)
+
+
+class ImportBudget:
+    def __init__(self, max_bytes, max_entries, seconds):
+        self.remaining_bytes = max_bytes
+        self.remaining_entries = max_entries
+        self.deadline = time.monotonic() + seconds
+
+    def check_time(self):
+        if time.monotonic() >= self.deadline:
+            raise ImportLimitError("La durée maximale de l’import est atteinte. Choisissez un dossier plus petit.")
+
+    def visit_entry(self):
+        self.check_time()
+        if self.remaining_entries == 0:
+            raise ImportLimitError("Trop d’entrées dans le dossier sélectionné. Importez ses sous-dossiers séparément.")
+        self.remaining_entries -= 1
+
+    @contextlib.contextmanager
+    def activate(self):
+        token = _current_import.set(self)
+        try:
+            self.check_time()
+            yield self
+        finally:
+            _current_import.reset(token)
+
+
+def import_directories(root, onerror):
+    """Walk in stable order and limit even a single directory during enumeration."""
+    budget = _current_import.get()
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        files, directories = [], []
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    budget.visit_entry()
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(Path(entry.path))
+                    elif entry.name.lower().endswith(".ulg"):
+                        files.append(entry.name)
+        except OSError as error:
+            onerror(error)
+            continue
+        yield current, sorted(files)
+        pending.extend(sorted(directories, reverse=True))
+
+
 class BoundedULog:
     """Expose the admitted descriptor to pyulog, which calls close itself."""
     def __init__(self, stream, size):
         self.stream, self.size = stream, size
+        self.budget = _current_import.get()
 
     def read(self, length=-1):
         remaining = max(0, self.size - self.tell())
-        return self.stream.read(remaining if length < 0 else min(remaining, length))
+        count = remaining if length < 0 else min(remaining, length)
+        if self.budget is None:
+            return self.stream.read(count)
+        self.budget.check_time()
+        if count > self.budget.remaining_bytes:
+            raise ImportLimitError("Le budget de lectures cumulées de l’import est atteint. Choisissez un dossier plus petit.")
+        data = self.stream.read(count)
+        self.budget.remaining_bytes -= len(data)
+        return data
 
     def tell(self):
         return self.stream.tell()

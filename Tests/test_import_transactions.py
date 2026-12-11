@@ -102,6 +102,32 @@ class ImportTransactionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'lien symbolique'):
             self.scan(directory / 'alias.ulg')
 
+    def test_actual_read_budget_rejects_repeated_reads_before_publishing_analysis(self):
+        size = self.source.stat().st_size
+        before = self.recorded_state()
+        with patch.object(analyzer, 'MAX_IMPORT_READ_BYTES', size + 8):
+            with self.assertRaisesRegex(ValueError, 'lectures cumulées'):
+                self.scan()
+        self.assertEqual(self.recorded_state(), before)
+        self.assertEqual(self.scan()['importStats']['imported'], 1)
+
+    def test_directory_budget_counts_non_log_entries_before_opening_database(self):
+        folder = self.root / 'wide'
+        folder.mkdir()
+        for i in range(12):
+            (folder / str(i)).touch()
+        target = self.root / 'fresh.sqlite'
+        with patch.object(analyzer, 'MAX_IMPORT_ENTRIES', 10):
+            with self.assertRaisesRegex(ValueError, 'entrées'):
+                analyzer.scan(folder, target)
+        self.assertFalse(target.exists())
+
+    def test_import_time_budget_expires_before_admission(self):
+        with patch.object(analyzer, 'MAX_IMPORT_SECONDS', 0):
+            with self.assertRaisesRegex(ValueError, 'durée'):
+                self.scan()
+        self.assertEqual(self.recorded_state()['files'], [])
+
     def test_changed_source_publishes_only_retryable_path_error(self):
         original_analyze = analyzer.analyze_file
 
