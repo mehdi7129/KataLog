@@ -138,13 +138,17 @@ public enum USBLocalCopy: Sendable {
         let part = directory.appendingPathComponent("receiving.part")
         if lstat(part.path, &info) == 0 {
             guard info.st_mode & S_IFMT == S_IFREG else { throw AnalysisError.engine("Fichier de travail USB invalide.") }
-            if try verify(job, path: part.path) == .verified {
+            switch try verify(job, path: part.path) {
+            case .unavailable:
+                throw AnalysisError.engine("Le fichier de travail USB est indisponible. Rétablissez son accès puis reprenez la récupération.")
+            case .verified:
                 guard renamex_np(part.path, file.path, UInt32(RENAME_EXCL)) == 0 else {
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
                 return file
+            case .changed:
+                guard unlink(part.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             }
-            guard unlink(part.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         } else if errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         _ = rmdir(directory.path)
         return nil
