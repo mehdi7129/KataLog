@@ -4,6 +4,7 @@ import KataLogCore
 @main
 struct KataLogCLI {
     static func main() async {
+        SupportedPlatform.requireForLaunch()
         let args = Array(CommandLine.arguments.dropFirst())
         func option(_ name: String) -> String? {
             guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }

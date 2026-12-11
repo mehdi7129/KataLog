@@ -83,6 +83,7 @@
 		A07212F8DA80C7655156CBAC /* GCSTransferRates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49BAB39FA96E6B20FD991E93 /* GCSTransferRates.swift */; };
 		A8733E5DE8EE1895DF681CF7 /* library_repository.py in Resources */ = {isa = PBXBuildFile; fileRef = F3E6103FEB3E5830E8AFE8BB /* library_repository.py */; };
 		A880EE29B8F6179441949718 /* output_paths.py in Resources */ = {isa = PBXBuildFile; fileRef = 68BF3D5A5EAA0C8D1FDDBC8B /* output_paths.py */; };
+		AA9445B6D9BA2AE6A8BDDBB6 /* SupportedPlatform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 479C437352D64C427FAC500B /* SupportedPlatform.swift */; };
 		ACF822B9667F85A61B64722B /* LibraryStore+Maintenance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02B03EEE99591A5CF438442 /* LibraryStore+Maintenance.swift */; };
 		AD703E61D8DD32144C991593 /* RecordedMetadataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2E283DB8D687AB07D82F948 /* RecordedMetadataView.swift */; };
 		AD99079BA035AFD388F3DD67 /* signal_assessment.py in Resources */ = {isa = PBXBuildFile; fileRef = 293BF69519EAB96FA6E8F777 /* signal_assessment.py */; };
@@ -167,6 +168,7 @@
 		45F6134D0159F030AB69770D /* SourcesImportStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourcesImportStore.swift; sourceTree = "<group>"; };
 		46D1BE9A940609E99FB3ECAA /* LibraryWriterLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryWriterLease.swift; sourceTree = "<group>"; };
 		4788E90D9FA8547F19241078 /* flight_data.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = flight_data.py; sourceTree = "<group>"; };
+		479C437352D64C427FAC500B /* SupportedPlatform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportedPlatform.swift; sourceTree = "<group>"; };
 		49A90C24B554927A24D87CB4 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		49BAB39FA96E6B20FD991E93 /* GCSTransferRates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GCSTransferRates.swift; sourceTree = "<group>"; };
 		4EAE586501564398DAC80B69 /* library_sources.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = library_sources.py; sourceTree = "<group>"; };
@@ -374,6 +376,7 @@
 				85F83077C2622F2D653FD323 /* ReportScopeManifest.swift */,
 				B026F80BFABB5D3B2AE6107F /* ReportStyle.swift */,
 				DCD4A15E86B6498D3120066A /* SelectionScope.swift */,
+				479C437352D64C427FAC500B /* SupportedPlatform.swift */,
 				FC7FA7611319A2C592BE4F64 /* TelemetryReport.swift */,
 				8CBB1A0BBFB7632EBE80C42A /* TelemetryService.swift */,
 				3929246EF13BE77D33E614D2 /* TimelineSelection.swift */,
@@ -597,6 +600,7 @@
 				C6D2F3D7E4D8B652FFD556EB /* ReportScopeManifest.swift in Sources */,
 				E0171A9EE311264A85A19C0E /* ReportStyle.swift in Sources */,
 				0F2557868602850F27FA4AF1 /* SelectionScope.swift in Sources */,
+				AA9445B6D9BA2AE6A8BDDBB6 /* SupportedPlatform.swift in Sources */,
 				9470399B4461298CF8830C84 /* TelemetryReport.swift in Sources */,
 				BCEDFB76A3E1C64E537F005D /* TelemetryService.swift in Sources */,
 				C6FC5437E52C9A884CA5D236 /* TimelineSelection.swift in Sources */,
@@ -724,7 +728,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -787,7 +791,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -833,7 +837,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;
@@ -855,7 +859,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.9.1;
+				MARKETING_VERSION = 0.10.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -872,7 +876,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;
@@ -894,7 +898,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.9.1;
+				MARKETING_VERSION = 0.10.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",

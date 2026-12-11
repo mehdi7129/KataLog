@@ -4,6 +4,10 @@ set -euo pipefail
 # Run by the user in Terminal. Installs only this project's local app in the
 # user's Applications folder; it does not alter any privacy/security setting.
 project_dir="$(cd "$(dirname "$0")" && pwd)"
+if [[ "$(/usr/bin/uname -m)" != arm64 || "$(/usr/bin/sw_vers -productVersion | cut -d. -f1)" != 27 ]]; then
+    printf 'KataLog requiert macOS 27.x sur Apple Silicon.\n' >&2
+    exit 1
+fi
 archive="$project_dir/dist/KataLog.zip"
 applications_dir="$HOME/Applications"
 destination="$applications_dir/KataLog.app"
