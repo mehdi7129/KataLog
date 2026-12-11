@@ -1650,6 +1650,10 @@ else:
         XCTAssertEqual(store.activeAnalysisCount, 0)
         XCTAssertEqual(store.queue.filter { $0.localPath != nil && $0.sha256 != nil }.count, 4)
         store.disconnect()
+        try await store.finishTermination()
+        let settings = try JSONDecoder().decode(GCSCollectionState.self,
+            from: Data(contentsOf: root.appendingPathComponent("gcs-settings.json")))
+        XCTAssertEqual(settings.queuePaused, true)
         var clients: [String?] = []
         let restored = GCSStore(storageDirectory: root, collector: root.appendingPathComponent("collector.py"), importer: { file, client in
             clients.append(client)
