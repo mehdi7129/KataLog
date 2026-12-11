@@ -518,6 +518,7 @@ final class GCSStore: ObservableObject {
         updateCollectionActivity()
         library.hasExternalActivity = { [weak self] in self?.isCollectionBusy == true || (self?.pendingInventoryRetryCount ?? 0) > 0 || self?.isReconcilingClients == true || self?.isStorageTransitioning == true }
         library.willMaintainLibrary = { [weak self] in try await self?.flushPersistedStateForMaintenance() }
+        library.flushForRestore = { [weak self] in try await self?.flushPersistedStateForMaintenance(preservingIncompatibleQueue: true) }
         library.willRestoreLibrary = { [weak self] in try await self?.preparePersistedStorageForRestore() }
         library.didRestoreLibrary = { [weak self] in try await self?.reloadPersistedStateAfterRestore() }
         library.resetCollectionState = { [weak self] in try await self?.resetForApplication() }
@@ -628,15 +629,36 @@ final class GCSStore: ObservableObject {
     }
 
     /// The library raises its maintenance gate before awaiting this durable drain.
-    func flushPersistedStateForMaintenance() async throws {
+    @discardableResult
+    func flushPersistedStateForMaintenance(preservingIncompatibleQueue: Bool = false) async throws -> URL? {
         guard !isCollectionBusy else { throw AnalysisError.unavailable("Arrêtez la collecte avant l’opération de stockage.") }
         try usb.flushForMaintenance()
         let previousTransition = isStorageTransitioning
         isStorageTransitioning = true
         defer { if !previousTransition { finishStorageTransition() } }
-        try await saveState(duringMaintenance: true)
+        var pendingCopy: URL?
+        do { try await saveState(duringMaintenance: true) }
+        catch is GCSIncompatibleWriter where preservingIncompatibleQueue {
+            // The helper preserves the original database, including rows outside
+            // the UI window. Preserve also the settings and outstanding in-memory
+            // jobs before releasing the old generation for explicit replacement.
+            var state = configurationSnapshot()
+            state.queue = queue; state.queueStorageVersion = nil
+            state.queuePaused = true; state.reconnect = false
+            let directory = stateURL.deletingLastPathComponent()
+                .appendingPathComponent("recovery-pending-gcs-" + UUID().uuidString)
+            let snapshot = state
+            pendingCopy = try await storageIO.perform {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700])
+                let file = directory.appendingPathComponent("gcs-collection.json")
+                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                return file
+            }
+        }
         fleetObservations.flush()
         if let error = fleetObservations.errorMessage { throw AnalysisError.engine(error) }
+        return pendingCopy
     }
 
     /// Restore changes files beneath this store. Reopen handles without reconnecting or starting work.
@@ -733,7 +755,7 @@ final class GCSStore: ObservableObject {
         inventoryFailures = state.inventoryFailures ?? [:]
         inventoryErrors = inventoryFailures.sorted { $0.key < $1.key }.map { "\($0.key.prefix(8))… : \($0.value)" }
         inventoryBusyUntil = state.inventoryBusyUntil ?? [:]
-        queueStorageIssue = nil; isQueuePaused = true; configurationDirty = true; errorMessage = nil
+        queueStorageIssue = nil; persistenceError = nil; isQueuePaused = true; configurationDirty = true; errorMessage = nil
         statusMessage = "Collecte restaurée et mise en pause. Reconnectez la GCS pour reprendre explicitement."
         if !isMaintenanceBlocked { try await saveState() }
     }
@@ -1837,6 +1859,18 @@ final class GCSStore: ObservableObject {
         await persistenceTask?.value
         try await writeState(authorizing: proposed, fleet: registration, duringMaintenance: duringMaintenance)
     }
+    private func configurationSnapshot() -> GCSCollectionState {
+        var state = GCSCollectionState(downloadDirectory: downloadDirectory.path)
+        state.collectionClientID = collectionClientID
+        state.requireAuthenticatedPeer = requireAuthenticatedPeer
+        state.concurrentDownloads = maxConcurrentDownloads; state.retryLimit = retryLimit
+        state.host = host; state.allowedUUIDs = allowedUUIDs; state.autoImport = autoImport
+        state.reconnect = reconnect; state.queue = []; state.queueStorageVersion = 1
+        state.currentBatchID = currentBatchID; state.cachedFileCount = cachedFileCount; state.queuePaused = isQueuePaused; state.inventoryBusyUntil = inventoryBusyUntil
+        state.destinationPreviewFileCount = destinationPreviewFileCount
+        state.expectedInventoryUUIDs = expectedInventoryUUIDs; state.completedInventoryUUIDs = completedInventoryUUIDs; state.inventoryFailures = inventoryFailures
+        return state
+    }
     private func writeState(authorizing proposed: Set<String>? = nil,
                             fleet registration: GCSFleetObservationState? = nil,
                             duringMaintenance: Bool = false) async throws {
@@ -1845,15 +1879,8 @@ final class GCSStore: ObservableObject {
         }
         let dirty = dirtyTransfers, revision = queueRevision, configuration = configurationRevision
         let generation = storageGeneration
-        var state = GCSCollectionState(downloadDirectory: downloadDirectory.path)
-        state.collectionClientID = collectionClientID
-        state.requireAuthenticatedPeer = requireAuthenticatedPeer
-        state.concurrentDownloads = maxConcurrentDownloads; state.retryLimit = retryLimit
-        state.host = host; state.allowedUUIDs = proposed ?? allowedUUIDs; state.autoImport = autoImport
-        state.reconnect = reconnect; state.queue = []; state.queueStorageVersion = 1
-        state.currentBatchID = currentBatchID; state.cachedFileCount = cachedFileCount; state.queuePaused = isQueuePaused; state.inventoryBusyUntil = inventoryBusyUntil
-        state.destinationPreviewFileCount = destinationPreviewFileCount
-        state.expectedInventoryUUIDs = expectedInventoryUUIDs; state.completedInventoryUUIDs = completedInventoryUUIDs; state.inventoryFailures = inventoryFailures
+        var state = configurationSnapshot()
+        if let proposed { state.allowedUUIDs = proposed }
         if proposed == nil { fleetObservations.record([], authorized: allowedUUIDs) }
         let fleet = registration ?? fleetObservations.pendingState
         let request = GCSStorageIO.Write(state: state, transfers: dirty, legacy: legacyTransfers,

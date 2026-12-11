@@ -20,6 +20,7 @@ final class LibraryStore: ObservableObject {
     private var startupRecoveryTask: Task<Void, Never>?
     var hasExternalActivity: () -> Bool = { false }
     var willMaintainLibrary: () async throws -> Void = {}
+    var flushForRestore: (() async throws -> URL?)?
     var willRestoreLibrary: () async throws -> Void = {}
     var didRestoreLibrary: () async throws -> Void = {}
     private var writerLease: LibraryWriterLease?

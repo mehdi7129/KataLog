@@ -6,7 +6,7 @@ import KataLogCore
 extension LibraryStore {
     /// Library-wide changes run under the stable writer lease with imports,
     /// collection persistence and annotation edits quiescent.
-    func performMaintenance<T: Sendable>(allowOwnedExport: Bool = false, allowOwnedQuery: Bool = false, navigationOwner: LibraryNavigationStore? = nil, _ operation: () async throws -> T) async throws -> T {
+    func performMaintenance<T: Sendable>(allowOwnedExport: Bool = false, allowOwnedQuery: Bool = false, navigationOwner: LibraryNavigationStore? = nil, preparation: (() async throws -> Void)? = nil, _ operation: () async throws -> T) async throws -> T {
         var capabilities = commandCapabilities
         capabilities.querying = hasOtherNavigationWork(than: navigationOwner)
         guard capabilities.canMaintain(allowOwnedExport: allowOwnedExport, allowOwnedQuery: allowOwnedQuery) else {
@@ -14,7 +14,7 @@ extension LibraryStore {
         }
         isMaintainingLibrary = true
         defer { isMaintainingLibrary = false; invalidateNavigationCache() }
-        try await willMaintainLibrary()
+        try await (preparation ?? willMaintainLibrary)()
         await clients.cancelReadAndWait()
         try Task.checkCancellation()
         return try await operation()
@@ -34,8 +34,17 @@ extension LibraryStore {
     func restore(from archive: URL) async throws -> JSONValue {
         guard let engine = engineURL else { throw AnalysisError.unavailable("Moteur d’analyse absent.") }
         var postRestoreIssue: String?
-        let result = try await performMaintenance {
+        var pendingCopy: URL?
+        let result = try await performMaintenance(preparation: {
+            if let flush = self.flushForRestore { pendingCopy = try await flush() }
+            else { try await self.willMaintainLibrary() }
+        }) {
             statusMessage = "Restauration vérifiée…"
+            if pendingCopy != nil {
+                // Keep the live, unwritten changes in memory if this is also an
+                // incompatible archive. The helper validates again before swap.
+                _ = try await LibraryStorageService.inspect(archive: archive, engine: engine)
+            }
             FlightWindowCoordinator.shared.closeAll(library: self)
             try await willRestoreLibrary()
             do {
@@ -48,12 +57,16 @@ extension LibraryStore {
                 return result
             } catch {
                 try? await didRestoreLibrary()
+                if let pendingCopy {
+                    throw AnalysisError.engine("\(error.localizedDescription) Les modifications GCS en attente sont conservées dans \(pendingCopy.path).")
+                }
                 throw error
             }
         }
         clients.reload(); reload()
         statusMessage = "Bibliothèque restaurée. L’ancien état est conservé dans le dossier de récupération. Les collectes actives sont interrompues."
         if let warning = result["historyWarning"]?.stringValue { statusMessage = (statusMessage ?? "") + " " + warning }
+        if let pendingCopy { statusMessage = (statusMessage ?? "") + " Modifications GCS en attente conservées dans \(pendingCopy.path)." }
         if let postRestoreIssue { errorMessage = "La bibliothèque a été restaurée, mais la collecte ne peut pas être rouverte : \(postRestoreIssue). Elle reste bloquée ; relancez l’app ou restaurez sa configuration." }
         return result
     }
