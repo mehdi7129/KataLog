@@ -1,6 +1,6 @@
-# Contrat d’import et de lecture — KataLog 0.8.1
+# Contrat d’import et de lecture
 
-Référence actuelle : app **0.8.1**, parseur **1.4.0**, enveloppe JSON
+Génération **0.10.0**, parseur **1.4.1**, enveloppe JSON
 **`schemaVersion: 1`**, projection SQLite **8**. Les propriétés optionnelles
 permettent de conserver les anciens résumés ; une version de parseur ne se
 confond pas avec une version d’app ou de base.
@@ -12,6 +12,8 @@ sources ou de **copier vers des archives** avant analyse. Une copie non vérifi�
 n’est pas analysée ; l’original et les analyses précédentes sont préservés.
 La collecte GCS analyse les fichiers de sa destination sans créer une seconde
 archive automatique. Voir [le contrat de collecte](GCS-COLLECTION.md).
+
+Un fichier est plafonné à 1 Gio. Le lot est limité à 32 Gio logiques, 32 Gio de lectures cumulées des flux ULog, 200 000 entrées et une heure. Les lectures du parseur, des vérifications et des copies gérées partagent le budget. Si une limite est atteinte, l’utilisateur peut sélectionner un sous-dossier et reprendre.
 
 SQLite est l’autorité de lecture. Chaque log validé est conservé après annulation
 d’un lot ; `library.json` est un export/cache, pas une seconde base à synchroniser.

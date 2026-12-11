@@ -8,13 +8,15 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**macOS 15 ou ultérieur · Apple Silicon · GPL-3.0-only**
+**macOS 27.x uniquement · Apple Silicon · GPL-3.0-only**
 
 [**Télécharger KataLog**](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
 ## Installer
+
+La branche actuelle prépare **0.10.0 (build 30)** pour macOS 27.x. La [0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) reste disponible pour les Mac de sa génération.
 
 Téléchargez `KataLog-VERSION-macOS-arm64.dmg` depuis la
 [dernière release](https://github.com/mehdi7129/KataLog/releases/latest).
@@ -36,8 +38,7 @@ Cliquez sur **Importer**, choisissez un dossier contenant des `.ulg`, puis
 sous-dossiers et reconnaît les fichiers déjà analysés. Conservez les originaux
 ou archivez-les pour pouvoir recalculer leurs analyses plus tard. L’import
 accepte les fichiers réguliers sous le dossier sélectionné, avec un plafond de
-1 Gio par fichier et de 32 Gio lus par import. Les fichiers sparse sont comptés
-selon leur taille logique.
+1 Gio par fichier. Chaque import accepte jusqu’à 32 Gio de tailles logiques et 32 Gio de lectures cumulées, archivage et vérifications compris. Le parcours est limité à 200 000 entrées et à une heure. Si une limite est atteinte, les analyses déjà validées sont conservées. Importez les sous-dossiers séparément.
 
 ### Depuis une GCS Drotek
 
@@ -77,7 +78,7 @@ autres appareils restent en attente. Une coupure conserve la demande ; la repris
 USB recommence le fichier incomplet. Si la copie a été vérifiée et que
 l’analyse était demandée, **Reprendre l’analyse** utilise cette copie sans
 rebrancher le contrôleur. Le mode copie seule laisse le fichier disponible
-sans déclencher d’analyse.
+sans déclencher d’analyse. Si la copie a disparu, sélectionnez une copie au même SHA ou reconnectez le contrôleur d’origine pour réparer le même job.
 
 Le transfert est vérifié par identité de contrôleur, métadonnées, couverture des
 octets, signature ULog et empreinte locale SHA-256. Les essais automatisés couvrent
@@ -143,7 +144,7 @@ de flotte réels restent hors du dépôt public.
 
 ## Développer
 
-Prérequis : macOS 15+, Xcode avec Swift 6, Python 3.13 ; Node.js 22 pour les tests
+Prérequis : Mac Apple Silicon sous macOS 27.x, Xcode 27 avec Swift 6.4, Python 3.13 et Node.js 22 pour les tests
 HTML. Swift Package Manager gère les dépendances Swift. Les dépendances Python
 sont épinglées avec leurs hashes.
 

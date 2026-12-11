@@ -4,10 +4,9 @@ La configuration versionnée dans [main-branch-protection.json](../.github/main-
 définit les checks exigés au commit à intégrer,
 avec mise à jour par rapport à `main` :
 
-- `tests (macos-15)`
-- `tests (macos-26)`
-- `Package ARM64 / macos-15`
-- `Package ARM64 / xcode-27`
+- `Tests ARM64 / macOS 27`
+- `Package ARM64 / macOS 27`
+- `Capacité ARM64 / macOS 27`
 
 Les checks sont liés à l’application GitHub Actions (`app_id: 15368`). Ils
 s’appliquent aussi à l’administrateur ; aucune exception de bypass n’est configurée.

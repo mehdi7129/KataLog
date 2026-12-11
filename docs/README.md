@@ -1,8 +1,7 @@
 # Documentation de KataLog
 
 Télécharger la [dernière version stable](https://github.com/mehdi7129/KataLog/releases/latest).
-La version **0.9.1 (build 29)** requiert un Mac **Apple Silicon** sous **macOS 15**
-ou ultérieur. Elle contient son moteur Python et utilise le flux de mise à jour
+Le candidat **0.10.0 (build 30)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
 stable ARM. Les détails par version figurent dans le [changelog](../CHANGELOG.md).
 Pour installer l’app, commencer par le [README du projet](../README.md#installer).
 

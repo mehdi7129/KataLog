@@ -1,7 +1,6 @@
 # Mises à jour de KataLog
 
-Depuis **0.9.1 (build 29)**, les nouvelles versions de KataLog ciblent les Mac
-**Apple Silicon** sous **macOS 15 ou ultérieur**. Le moteur Python est embarqué.
+La génération **0.10.0 (build 30)** cible les Mac **Apple Silicon** sous **macOS 27.x exclusivement**. Le moteur Python est embarqué.
 
 Sur Apple Silicon, ouvrez **Réglages → Mises à jour → Rechercher une mise à jour**
 ou téléchargez le DMG `arm64` de la
@@ -32,7 +31,7 @@ La préparation utilise les outils officiels de Sparkle 2.10.0 et le compte
    téléchargement sans authentification.
 2. Relever le numéro de build du flux canonique. Préparer le nouveau flux avec
    `tools/update-feed.py prepare --architecture arm64 --previous-build NUMÉRO`
-   à partir du ZIP public. Vérifier la version, le build, le minimum macOS,
+   à partir du ZIP public. Vérifier la version, le build, les deux bornes de macOS,
    l’URL, la taille et la clé embarquée.
 3. Vérifier le XML et son ZIP avec `sign_update --account katalog-sparkle-stable --verify`.
    Pour le ZIP, fournir la valeur `edSignature` de son enclosure. Conserver les
