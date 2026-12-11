@@ -79,6 +79,7 @@ def make_database_portable(db):
 
 
 GCS_QUEUE = 'gcs-queue.sqlite'
+MAX_GCS_PAYLOAD_BYTES = 1024 * 1024  # GCSQueueRepository.decode(_:)
 USB_QUEUE = 'usb-collection.json'
 GCS_CONFIGS = ('gcs-collection.json', 'gcs-settings.json')
 JOB_STATES = ACTIVE_JOB_STATES | {'complete', 'downloaded', 'failed', 'stopped', 'interrupted'}
@@ -153,6 +154,12 @@ def validate_config(name, value):
         ids.add(job['id'])
 
 
+def check_gcs_payload_size(raw):
+    size = len(raw.encode('utf-8') if isinstance(raw, str) else raw or b'')
+    if not 0 < size <= MAX_GCS_PAYLOAD_BYTES:
+        raise CorruptLibraryStateError('File GCS incompatible : le payload dépasse la capacité du lecteur natif.')
+
+
 def gcs_rows(db):
     try:
         if db.execute('PRAGMA user_version').fetchone()[0] != 1:
@@ -160,9 +167,11 @@ def gcs_rows(db):
         db.execute('SELECT key,value FROM metadata LIMIT 0')
         db.execute('SELECT batch_id,identity FROM batch_cache LIMIT 0')
         query = ('SELECT position,id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,'
-                 'remote_busy_until,payload FROM transfers ORDER BY position')
+                 'remote_busy_until, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END '
+                 'FROM transfers ORDER BY position')
         seen = set()
-        for position, *fields, raw in db.execute(query):
+        for position, *fields, raw in db.execute(query, (MAX_GCS_PAYLOAD_BYTES,)):
+            check_gcs_payload_size(raw)
             job = json.loads(raw)
             validate_job(job, usb=False)
             if job['id'] in seen:
@@ -691,8 +700,9 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
             if database.name == GCS_QUEUE:
                 for position, job in gcs_rows(db):
                     restore_job(job, job['size'])
-                    db.execute('UPDATE transfers SET state=?,payload=? WHERE position=?',
-                               (job['state'], json.dumps(job, ensure_ascii=False).encode(), position))
+                    payload = json.dumps(job, ensure_ascii=False, separators=(',', ':')).encode()
+                    check_gcs_payload_size(payload)
+                    db.execute('UPDATE transfers SET state=?,payload=? WHERE position=?', (job['state'], payload, position))
             for table in (() if database.name == GCS_QUEUE else ("jobs", "gcs_jobs", "collection_jobs", "transfers")):
                 if table in tables and "state" in {row[1] for row in db.execute('PRAGMA table_info("' + table + '")')}:
                     states = sorted(ACTIVE_JOB_STATES)

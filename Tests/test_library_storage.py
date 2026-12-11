@@ -189,6 +189,37 @@ class StorageTests(unittest.TestCase):
                         storage.restore(self.destination, self.library)
                 self.assertFalse(list(self.library.glob('recovery-*')))
 
+    def test_gcs_payload_limit_includes_the_final_staged_encoding(self):
+        queue = self.library / storage.GCS_QUEUE
+        job = json.loads((self.library / 'gcs-collection.json').read_bytes())['queue'][0]
+        job['state'] = 'queued'
+        with closing(sqlite3.connect(queue)) as db:
+            db.executescript("""PRAGMA user_version=1;
+                CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE batch_cache(batch_id TEXT,identity TEXT, UNIQUE(batch_id,identity));
+                CREATE TABLE transfers(position INTEGER PRIMARY KEY,id TEXT UNIQUE,state TEXT,batch_id TEXT,
+                    uuid TEXT,remote_path TEXT,destination TEXT,size INTEGER,completed_bytes INTEGER,
+                    remote_busy_until REAL,updated_at REAL NOT NULL,payload BLOB);""")
+            job['clientID'] = ''
+            base = json.dumps(job, separators=(',', ':')).encode()
+            job['clientID'] = 'a' * (storage.MAX_GCS_PAYLOAD_BYTES - len(base))
+            payload = json.dumps(job, separators=(',', ':')).encode()
+            self.assertEqual(len(payload), storage.MAX_GCS_PAYLOAD_BYTES)
+            db.execute('INSERT INTO transfers VALUES(1,?,?,?,?,?,?,?,?,?,?,?)',
+                       (job['id'], job['state'], None, job['droneUUID'], job['remotePath'],
+                        job['destination'], job['size'], 0, None, 1, payload))
+            db.commit()
+        storage.backup(self.library, self.destination)
+        # Converting queued to interrupted and adding its message grows the row.
+        with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'capacité du lecteur'):
+            storage.restore(self.destination, self.library)
+        self.assertFalse(list(self.library.glob('recovery-*')))
+        with closing(sqlite3.connect(queue)) as db:
+            db.execute('UPDATE transfers SET payload=?', (payload + b' ',))
+            db.commit()
+        with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'capacité du lecteur'):
+            storage.backup(self.library, self.root / 'oversize.zip')
+
     def test_legacy_json_preserves_unknown_gcs_states_and_authorizations(self):
         config = self.library / 'gcs-collection.json'
         original = json.loads(config.read_bytes())
