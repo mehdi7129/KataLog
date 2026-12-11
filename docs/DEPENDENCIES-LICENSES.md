@@ -57,7 +57,9 @@ build. Les runners ciblent les architectures natives ARM64 et Intel ; les
 rapports de chaque run précisent les versions de macOS et les résultats effectifs.
 La disponibilité d’un runner ne constitue pas une preuve d’exécution.
 
-Les labels `macos-15`, `macos-26`, `macos-15-intel` et `macos-26-intel` appartiennent à l’offre standard
+Pour la génération 0.10.0, les tests, la capacité et la fabrication utilisent le runner ARM64 `xcode-27`. Le contrôle du système mesure la majeure réellement exécutée.
+
+Pour les générations antérieures, les labels `macos-15`, `macos-26`, `macos-15-intel` et `macos-26-intel` appartiennent à l’offre standard
 GitHub, gratuite sur les dépôts publics. Chaque job exige une visibilité
 `public` avant son allocation à un runner. Tant que le dépôt est privé, tous
 les déclencheurs sont ignorés, y compris `workflow_dispatch`, pour conserver

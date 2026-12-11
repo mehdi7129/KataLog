@@ -203,6 +203,7 @@ public struct GCSCollectorEvent: Decodable, Sendable {
 }
 
 public struct GCSCollectionState: Codable, Sendable {
+    public var authenticatedCacheScope: String?
     public var requireAuthenticatedPeer: Bool?
     public var collectionClientID: String?
     public var concurrentDownloads: Int?

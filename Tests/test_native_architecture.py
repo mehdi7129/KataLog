@@ -26,7 +26,7 @@ signing = load('architecture_signing', 'sign-bundle.py')
 
 
 class NativeArchitectureTests(unittest.TestCase):
-    def bundle(self, directory, architecture='x86_64'):
+    def bundle(self, directory, architecture='arm64'):
         app = Path(directory) / 'KataLog.app'
         info = app / 'Contents/Info.plist'
         info.parent.mkdir(parents=True)
@@ -56,7 +56,7 @@ class NativeArchitectureTests(unittest.TestCase):
                     if name == 'build-app.sh' and architecture != 'arm64':
                         self.assertIn('Apple Silicon', result.stderr)
                     else:
-                        self.assertIn('KATALOG_ARCH' if architecture != foreign else 'Mac natif', result.stderr)
+                        self.assertIn('KATALOG_ARCH', result.stderr)
 
     def test_production_packaging_rejects_even_native_intel_hosts(self):
         fixture = BuildFixture(self)
@@ -80,7 +80,7 @@ class NativeArchitectureTests(unittest.TestCase):
     def test_runtime_skip_requires_foreign_architecture_and_never_runs_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             app = self.bundle(directory)
-            with patch.object(recipe.platform, 'machine', return_value='arm64'), patch.object(recipe.subprocess, 'run') as run:
+            with patch.object(recipe.platform, 'machine', return_value='x86_64'), patch.object(recipe.subprocess, 'run') as run:
                 verifier = recipe.Verification(app, skip_runtime=True)
                 self.assertFalse(verifier.runtime_policy()['runtimeExecuted'])
                 with self.assertRaisesRegex(recipe.CheckError, 'explicitly disabled'):
@@ -88,18 +88,27 @@ class NativeArchitectureTests(unittest.TestCase):
                 run.assert_not_called()
                 with self.assertRaisesRegex(recipe.CheckError, 'native matching Mac'):
                     recipe.Verification(app).runtime_policy()
-            with patch.object(recipe.platform, 'machine', return_value='x86_64'):
+            with patch.object(recipe.platform, 'machine', return_value='arm64'):
                 with self.assertRaisesRegex(recipe.CheckError, 'native runtime checks are required'):
                     recipe.Verification(app, skip_runtime=True).runtime_policy()
                 translated = subprocess.CompletedProcess([], 0, stdout=b'1\n')
                 with patch.object(recipe.subprocess, 'run', return_value=translated), self.assertRaisesRegex(recipe.CheckError, 'Rosetta'):
                     recipe.Verification(app).runtime_policy()
 
+    def test_native_verification_refuses_adjacent_os_before_running_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = self.bundle(directory)
+            for version in ('26.9', '28.0'):
+                with self.subTest(version=version), patch.object(recipe.platform, 'mac_ver', return_value=(version, (), '')), \
+                     patch.object(recipe.subprocess, 'run') as run, self.assertRaisesRegex(recipe.CheckError, 'macOS 27'):
+                    recipe.Verification(app).runtime_policy()
+                run.assert_not_called()
+
     def test_cross_architecture_inspection_report_cannot_claim_full_runtime_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             app = self.bundle(directory)
             report = Path(directory) / 'report.json'
-            with patch.object(recipe.platform, 'machine', return_value='arm64'), \
+            with patch.object(recipe.platform, 'machine', return_value='x86_64'), \
                  patch.object(recipe.Verification, 'inspect_bundle', return_value={}), patch.object(recipe.Verification, 'privacy', return_value={}), \
                  patch.object(recipe.Verification, 'portable_macho', return_value={}), patch.object(recipe.Verification, 'updates', return_value={}), \
                  patch.object(recipe.Verification, 'signature', return_value={}), patch.object(recipe.Verification, 'runtime') as runtime:
@@ -114,29 +123,35 @@ class NativeArchitectureTests(unittest.TestCase):
             app = self.bundle(directory)
             verifier = recipe.Verification(app)
             overrides = {}
+            executable_minimum = b"27.0"
             def inspect(arguments, **unused):
                 path = Path(arguments[-1])
                 if arguments[0].endswith('/lipo'):
-                    return overrides.get(str(path.relative_to(app)), 'arm64 x86_64' if 'Sparkle.framework' in str(path) else 'x86_64').encode()
+                    return overrides.get(str(path.relative_to(app)), 'arm64 x86_64' if 'Sparkle.framework' in str(path) else 'arm64').encode()
                 if arguments[1] == '-l':
-                    return b'Load command 1\n cmd LC_BUILD_VERSION\n minos 15.0\n'
+                    minimum = executable_minimum if path.parent == app / 'Contents/MacOS' else b'15.0'
+                    return b'Load command 1\n cmd LC_BUILD_VERSION\n minos ' + minimum + b'\n'
                 return b'file:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n'
             with patch.object(verifier, 'command', side_effect=inspect):
-                self.assertEqual(verifier.portable_macho()['requiredArchitecture'], 'x86_64')
-                for bad in ('arm64', 'arm64 x86_64'):
+                self.assertEqual(verifier.portable_macho()['requiredArchitecture'], 'arm64')
+                for bad in ('x86_64', 'arm64 x86_64'):
                     overrides[str(recipe.HELPER_EXECUTABLE)] = bad
                     with self.subTest(architecture=bad), self.assertRaisesRegex(recipe.CheckError, 'portability findings'):
                         verifier.portable_macho()
                 overrides.clear()
+                for executable_minimum in (b'26.0', b'27.1', b'28.0'):
+                    with self.subTest(minimum=executable_minimum), self.assertRaisesRegex(recipe.CheckError, 'portability findings'):
+                        verifier.portable_macho()
+                executable_minimum = b'27.0'
                 info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-                info['KatalogArchitecture'] = 'arm64'
+                info['KatalogArchitecture'] = 'x86_64'
                 (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
                 with self.assertRaisesRegex(recipe.CheckError, 'architectures do not match'):
                     verifier.portable_macho()
 
     def test_signing_foreign_bundle_only_invokes_inspection_and_signing_tools(self):
         with tempfile.TemporaryDirectory() as directory:
-            app = self.bundle(directory)
+            app = self.bundle(directory, architecture="x86_64")
             calls = []
             def run(arguments, **unused):
                 calls.append(arguments)

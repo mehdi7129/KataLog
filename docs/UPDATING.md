@@ -17,11 +17,9 @@ release une première fois par DMG : leurs builds n’activent pas le flux publi
 Ensuite les mises à jour se font depuis l’app. KataLog Preview reste une app de
 review indépendante.
 
-## Passage à 0.9.1
+## Passage à 0.10.0
 
-La version **0.9.1 (build 29)** requiert un Mac Apple Silicon sous macOS 15 ou
-ultérieur. Sur Apple Silicon, installez-la depuis le flux stable ou téléchargez
-le DMG `arm64`. La 0.9.0 est la dernière version pour Intel.
+La version **0.10.0 (build 30)** cible exclusivement macOS 27.x sur Apple Silicon. Sparkle vérifie les bornes de version du système avant de proposer la mise à jour. Le DMG est réservé à cette même cible. La 0.9.0 reste disponible pour les systèmes précédents et Intel.
 
 Les imports collectés vérifient le SHA avant l’écriture en bibliothèque. Une
 sauvegarde complète conserve les copies vérifiées GCS et USB qui attendent
@@ -246,8 +244,7 @@ dans Applications ne met pas à jour KataLog. Son flux de mise à jour est désa
 
 Sparkle **2.10.0** est épinglé dans SwiftPM et XcodeGen. Le pipeline embarque le
 framework, son updater et ses services XPC, puis signe les composants imbriqués
-avant l’app. Cette version de Sparkle prend en charge macOS 27 ; le minimum de
-KataLog reste **macOS 15** sur **Apple Silicon**.
+avant l’app. Les nouvelles versions de KataLog sont qualifiées sur **macOS 27.x** et **Apple Silicon**.
 
 Les builds sont configurés avec le canal **disabled** par défaut : aucun flux ni
 clé ne sont embarqués et aucune recherche distante n’est démarrée. Le service
@@ -352,7 +349,7 @@ Avant activation publique, qualifier un cycle staging complet : proposition de
 version, refus d’une mauvaise signature de feed et d’archive, téléchargement
 interrompu, refus d’un downgrade, attente pendant une collecte, installation et
 relancement avec bibliothèque et dossier de collecte conservés. Répéter le
-cycle sur les runners natifs Apple Silicon sous macOS 15 et 26. Les tests
+cycle sur deux instances natives Apple Silicon distinctes sous macOS 27.x. Les tests
 unitaires et les signatures locales
 constituent des preuves logicielles ; ils ne remplacent pas cette recette
 d’installation.

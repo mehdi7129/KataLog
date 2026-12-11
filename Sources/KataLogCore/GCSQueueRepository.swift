@@ -1,6 +1,12 @@
 import Foundation
 import SQLite3
 
+/// The transfer statement cannot be compiled against this database. Transient
+/// I/O errors and failed transaction commits retain their usual failure path.
+public struct GCSIncompatibleWriter: LocalizedError {
+    public var errorDescription: String? { "Le schéma de la file GCS ne permet pas d’enregistrer les transferts." }
+}
+
 public struct GCSQueueCounts: Sendable {
     public let progress: GCSBatchProgress
     public let retryable: Int
@@ -96,7 +102,7 @@ public final class GCSQueueRepository: @unchecked Sendable {
         do { for transfer in transfers {
             let payload = try encoder.encode(transfer)
             if encoded[transfer.id] == payload { continue }
-            let statement = try prepare("INSERT INTO transfers(id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,remote_busy_until,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,batch_id=excluded.batch_id,uuid=excluded.uuid,remote_path=excluded.remote_path,destination=excluded.destination,size=excluded.size,completed_bytes=excluded.completed_bytes,remote_busy_until=excluded.remote_busy_until,updated_at=excluded.updated_at,payload=excluded.payload")
+            let statement = try prepare("INSERT INTO transfers(id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,remote_busy_until,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,batch_id=excluded.batch_id,uuid=excluded.uuid,remote_path=excluded.remote_path,destination=excluded.destination,size=excluded.size,completed_bytes=excluded.completed_bytes,remote_busy_until=excluded.remote_busy_until,updated_at=excluded.updated_at,payload=excluded.payload", transferWrite: true)
             defer { sqlite3_finalize(statement) }
             bind(transfer.id, at: 1, to: statement); bind(transfer.state, at: 2, to: statement)
             bind(transfer.batchID, at: 3, to: statement)
@@ -357,9 +363,11 @@ public final class GCSQueueRepository: @unchecked Sendable {
                      Double(max(0, item.size)), Double(min(max(0, item.size), max(0, item.completedBytes))), Double(max(0, item.size)) * item.workFraction]
         for index in values.indices { values[index] += direction * delta[index] }
     }
-    private func prepare(_ sql: String) throws -> OpaquePointer {
+    private func prepare(_ sql: String, transferWrite: Bool = false) throws -> OpaquePointer {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw AnalysisError.engine("Requête de file SQLite invalide.") }
+        let result = sqlite3_prepare_v2(database, sql, -1, &statement, nil)
+        if transferWrite, result == SQLITE_ERROR { throw GCSIncompatibleWriter() }
+        guard result == SQLITE_OK, let statement else { throw AnalysisError.engine("Requête de file SQLite invalide.") }
         return statement
     }
     private func execute(_ sql: String) throws {

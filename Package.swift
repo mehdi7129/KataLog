@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "KataLog",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS("27.0")],
     products: [
         .executable(name: "KataLog", targets: ["KataLog"]),
         .executable(name: "katalog-cli", targets: ["KataLogCLI"])

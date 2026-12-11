@@ -1,6 +1,10 @@
 # Publication publique et confidentialité
 
-## État
+## Candidat courant
+
+La génération 0.10.0 (30) est destinée exclusivement à macOS 27.x sur Apple Silicon. Les conteneurs finaux et le feed suivent la [procédure de distribution](RELEASING.md). GitHub indique la [dernière version effectivement publiée](https://github.com/mehdi7129/KataLog/releases/latest).
+
+## État de la distribution 0.9.0
 
 Le dépôt est **public**. La [release **0.9.0 (build 28)**](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0)
 est publiée le **14 novembre 2026**, depuis
@@ -227,7 +231,7 @@ classés en privé ; les derniers assets et le commit de release sont revérifi�
 Les ProjectsV2 ont une visibilité indépendante ; leur contenu n’est pas qualifié
 par cet audit avec les permissions API disponibles.
 
-## Périmètre de la distribution actuelle
+## Périmètre de la distribution 0.9.0
 
 Les preuves de **0.9.0** sont consignées dans
 [RELEASE-0.9.0.md](RELEASE-0.9.0.md). Elles identifient le commit et les

@@ -64,6 +64,7 @@ public struct ReportExportResult: Sendable {
     public let messageCount: Int
     public let renderMode: String
     public let rawDataIncluded: Bool
+    public var permissionWarning: String? = nil
 }
 
 private struct PreparedReport: Decodable, Sendable {
@@ -168,11 +169,11 @@ public enum ReportExportService {
                 let full = staging.appendingPathComponent("rapport.json")
                 try verify(prepared.files, root: staging, cancellation: cancellation)
                 try cancellation.check(); try Task.checkCancellation()
-                try atomicPublishFile(full, to: destination)
+                let warning = try atomicPublishFile(full, to: destination)
                 writeProgress(progress, capture: capture, current: "Rapport JSON publié")
                 return .init(destination: destination, entryPoint: destination, revision: prepared.revision,
                              logCount: prepared.logCount, messageCount: prepared.messageCount,
-                             renderMode: "json-stream", rawDataIncluded: prepared.rawDataIncluded)
+                             renderMode: "json-stream", rawDataIncluded: prepared.rawDataIncluded, permissionWarning: warning)
             }
             let task = Task.detached(priority: .userInitiated) {
                 try render(prepared: prepared, capture: capture, staging: staging, cancellation: cancellation)
@@ -291,7 +292,21 @@ public enum ReportExportService {
         }
     }
 
-    static func atomicPublishFile(_ source: URL, to destination: URL) throws {
+    public static func publishJSON(_ data: Data, to destination: URL) throws -> String? {
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".katalog-json-" + UUID().uuidString)
+        let descriptor = Darwin.open(staging.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        try handle.close()
+        try Task.checkCancellation()
+        return try atomicPublishFile(staging, to: destination)
+    }
+
+    @discardableResult
+    static func atomicPublishFile(_ source: URL, to destination: URL) throws -> String? {
         let descriptor = Darwin.open(source.path, O_RDONLY | O_NOFOLLOW)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { Darwin.close(descriptor) }
@@ -306,7 +321,11 @@ public enum ReportExportService {
             try requirePrivateMode(source)
         }
         guard Darwin.rename(source.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        if !noPOSIXPermissions { try requirePrivateMode(destination) }
+        if noPOSIXPermissions {
+            return "Ce volume ne protège pas le rapport JSON avec des permissions privées (0600)."
+        }
+        try requirePrivateMode(destination)
+        return nil
     }
 
     private static func requirePrivateMode(_ file: URL) throws {

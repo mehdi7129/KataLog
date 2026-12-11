@@ -38,6 +38,8 @@ conserve le SHA attendu et le client. **Reprendre l’analyse** vérifie de nouv
 la copie, même sans périphérique connecté. En copie seule, aucune analyse ne
 s’ajoute à la file. Les originaux restent sur la carte SD.
 
+Une ancienne demande de copie seule peut être analysée explicitement avec **Analyser cette copie**. Si le fichier a disparu, l’analyse déjà enregistrée reste consultable. Pour terminer une analyse en attente, réassociez un fichier conforme au SHA d’origine ou relisez l’inventaire du contrôleur d’origine et sélectionnez le même log. La réparation conserve l’ID de la demande et l’attribution au client de la collecte. Une réassociation est journalisée avant copie pour pouvoir reprendre après interruption.
+
 ## Vérifications et limites
 
 - Un heartbeat PX4 récent et désarmé est requis ; un port déjà occupé est refusé.

@@ -38,10 +38,14 @@ from analysis_revisions import (ANALYSIS_REVISION_VERSION, MAX_ANALYSIS_BYTES,
 from output_paths import validate_outputs
 from local_files import (CLOUD_SOURCE_DETAIL, CloudSourceUnavailableError,
                          require_local_source, digest_file, stat_signature, open_ulog, verify_ulog,
+                         ImportBudget, ImportLimitError, import_directories,
                          atomic_json as _atomic_json)
 
 MAX_IMPORT_FILE_BYTES = 1024 ** 3
 MAX_IMPORT_BATCH_BYTES = 32 * 1024 ** 3
+MAX_IMPORT_READ_BYTES = 32 * 1024 ** 3
+MAX_IMPORT_ENTRIES = 200_000
+MAX_IMPORT_SECONDS = 3600
 
 SCHEMA_VERSION = 1
 PARSER_VERSION = "1.4.1"
@@ -709,6 +713,8 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
                     dictionary_path = candidate
         enrich(log, ulog, detailed=detailed, dictionary_path=dictionary_path, track_sink=track_sink)
         log["status"] = "partial" if log["issues"] else "ok"
+    except ImportLimitError:
+        raise
     except Exception as error:
         log["status"] = "error"
         log["issues"].append(f"{type(error).__name__}: {error}")
@@ -788,11 +794,18 @@ def snapshot(db, stats=None):
 
 
 def scan(folder, database, output=None, progress=None, skip_snapshot=False, archive_destination=None, client_id=None, additional_outputs=(), expected_log_id=None):
+    budget = ImportBudget(MAX_IMPORT_READ_BYTES, MAX_IMPORT_ENTRIES, MAX_IMPORT_SECONDS)
+    with budget.activate():
+        return _scan_selected(folder, database, output, progress, skip_snapshot, archive_destination, client_id,
+                              additional_outputs, expected_log_id, budget)
+
+
+def _scan_selected(folder, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, expected_log_id, budget):
     selected = Path(folder).expanduser().absolute()
     if selected.is_symlink():
         raise ValueError('La source sélectionnée est un lien symbolique.')
     selected = selected.parent.resolve() / selected.name
-    options = (database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs)
+    options = (database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, budget)
     if expected_log_id is None:
         return _scan(selected, *options)
     if not re.fullmatch(r'[a-f0-9]{64}', expected_log_id) or selected.suffix.lower() != '.ulg':
@@ -805,7 +818,7 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
         return _scan(selected, *options, verified=(expected_log_id, stream, metadata))
 
 
-def _scan(root, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, verified=None):
+def _scan(root, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, budget, verified=None):
     exact_file = root if verified is not None or (not root.is_dir() and root.suffix.lower() == '.ulg') else None
     if not root.is_dir() and exact_file is None:
         raise ValueError(f"Dossier introuvable : {root}")
@@ -814,12 +827,9 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
     discovered = [exact_file] if exact_file else []
     walk_errors = []
     walked = []
-    for current, dirs, files in (() if exact_file else os.walk(root, onerror=walk_errors.append, followlinks=False)):
-        walked.append(str(Path(current).absolute()))
-        dirs.sort()
-        for filename in sorted(files):
-            if Path(filename).suffix.lower() == ".ulg":
-                discovered.append(Path(current) / filename)
+    for current, files in (() if exact_file else import_directories(root, walk_errors.append)):
+        walked.append(str(current))
+        discovered.extend(current / name for name in files)
     validate_outputs((output, progress, *additional_outputs), database=database, inputs=[__file__, *discovered])
     stats = dict.fromkeys(("discovered", "imported", "unchanged", "duplicates", "failed"), 0)
     stats["discovered"] = len(discovered)
@@ -828,7 +838,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         archive_result = {'destination': str(Path(archive_destination).expanduser().resolve()), 'completed': 0, 'reused': 0, 'failed': 0, 'skipped': 0, 'errors': [], 'errorsTruncated': False}
         stats.update(archiveRequested=len(discovered), archiveCompleted=0, archiveReused=0, archiveFailed=0, archiveSkipped=0)
 
-    def archive_import(identity, completed, path, signature, origin_context):
+    def archive_import(identity, completed, path, signature, origin_context, admitted):
         if archive_result is None:
             return path
         if progress:
@@ -836,9 +846,11 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                                   'archiveCompleted': archive_result['completed'], 'archiveFailed': archive_result['failed']})
         import library_archives
         try:
-            result = library_archives.archive_copy_prepared(Path(database).resolve().parent, archive_result['destination'], path, identity, signature, origin_context)
+            result = library_archives.archive_copy_prepared(Path(database).resolve().parent, archive_result['destination'], path, identity, signature, origin_context, admitted=admitted)
             archive_result['completed'] += 1
             archive_result['reused'] += int(result['reused'])
+        except ImportLimitError:
+            raise
         except (OSError, ValueError) as error:
             archive_result['failed'] += 1
             if len(archive_result['errors']) < 100:
@@ -849,6 +861,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         finally:
             stats.update(archiveCompleted=archive_result['completed'], archiveReused=archive_result['reused'], archiveFailed=archive_result['failed'], archiveSkipped=archive_result['skipped'])
         return Path(result['path'])
+    budget.check_time()
     db = open_database(database)
     remaining_bytes = MAX_IMPORT_BATCH_BYTES
     try:
@@ -881,6 +894,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         if progress:
             atomic_json(progress, {"completed": 0, "total": len(discovered), "current": ""})
         for index, path in enumerate(discovered):
+            budget.check_time()
             absolute = str(path.absolute())
             signature = None
             category = None
@@ -901,7 +915,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 cached = db.execute("SELECT files.*,logs.parser_version,logs.summary AS cached_summary FROM files JOIN logs ON logs.id=files.log_id WHERE path=?", (absolute,)).fetchone()
                 if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and json.loads(cached["cached_summary"]).get("status") != "error":
                     origin_context = analysis_origin(path, root, cached['log_id'], before.st_size, json.loads(cached['cached_summary']))
-                    managed = archive_import(cached['log_id'], index, path, signature, origin_context)
+                    managed = archive_import(cached['log_id'], index, path, signature, origin_context, (stream, before))
                     # Card name metadata can appear after the first import.
                     _, name = card_context(path, root)
                     if name:
@@ -917,6 +931,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                     db.execute('INSERT OR REPLACE INTO source_observations VALUES(?,?,?,?)', (cached['log_id'], absolute, observation['state'], observation['checkedAt']))
                     if archive_result is None:
                         verify_ulog(root, path, stream.stream, before)
+                    budget.check_time()
                     db.commit()
                     stats["unchanged"] += 1
                     continue
@@ -924,7 +939,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 verify_ulog(root, path, stream.stream, before)
                 existing = db.execute("SELECT parser_version,summary FROM logs WHERE id=?", (digest,)).fetchone()
                 origin_context = analysis_origin(path, root, digest, before.st_size, json.loads(existing['summary']) if existing else None)
-                managed = archive_import(digest, index, path, signature, origin_context)
+                managed = archive_import(digest, index, path, signature, origin_context, (stream, before))
                 analysis_stream, analysis_metadata = (stream, before) if archive_result is None else opened.enter_context(open_ulog(managed.parent, managed, MAX_IMPORT_FILE_BYTES))
                 if archive_result is not None and digest_file(managed, admitted=analysis_stream) != digest:
                     raise ArchiveImportError("La copie d’archive a changé avant son analyse.")
@@ -965,9 +980,10 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 unreadable_id = "unreadable:" + hashlib.sha256(absolute.encode()).hexdigest()
                 db.execute("DELETE FROM logs WHERE id=?", (unreadable_id,))
                 db.execute("DELETE FROM sources WHERE log_id=?", (unreadable_id,))
+                budget.check_time()
                 db.commit()
                 stats[category] += 1
-            except RevisionBudgetError:
+            except (RevisionBudgetError, ImportLimitError):
                 db.rollback()
                 raise
             except ArchiveImportError:

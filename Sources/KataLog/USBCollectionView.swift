@@ -33,7 +33,7 @@ struct USBCollectionView: View {
                             Text("\(store.logs.count) logs · \(store.selection.count) sélectionné(s)").font(.subheadline)
                             Spacer()
                             Button("Tout sélectionner") { store.selection = Set(store.logs.map(\.id)) }.disabled(store.isReadingInventory || store.mutationsBlocked)
-                            Button("Ajouter à la file") { store.enqueueSelected() }.disabled(!store.canAdd)
+                            Button("Ajouter à la file") { Task { await store.enqueueSelected() } }.disabled(!store.canAdd)
                         }
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 8) {
@@ -56,7 +56,7 @@ struct USBCollectionView: View {
                 }
                 HStack {
                     Button(store.isPaused ? (store.hasCurrentInventory ? "Reprendre cet appareil" : "Reprendre l’analyse") : "Pause après ce fichier") {
-                        if store.isPaused { store.resume() } else { store.pause() }
+                        if store.isPaused { Task { await store.resume() } } else { store.pause() }
                     }.disabled(store.mutationsBlocked || (store.isPaused && !store.canResume))
                     Button("Arrêter") { store.stop() }.disabled(!store.isBusy)
                     Spacer()
@@ -70,16 +70,7 @@ struct USBCollectionView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(store.queue) { job in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(job.log.filename).font(.callout)
-                                        Spacer()
-                                        Text(status(job)).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Text(job.device.identity).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                    if job.isActive { ProgressView(value: job.progress) }
-                                    if let error = job.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                                }
+                                USBTransferRow(store: store, job: job)
                             }
                         }.padding(4)
                     }.frame(maxHeight: 250)
@@ -91,12 +82,70 @@ struct USBCollectionView: View {
         .accessibilityIdentifier("collection.usb")
     }
 
+}
+
+private struct USBTransferRow: View {
+    @ObservedObject var store: USBCollectionStore
+    let job: USBLogTransfer
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var copy: USBLocalCopy?
+    @State private var refresh = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(job.log.filename).font(.callout)
+                Spacer()
+                Text(status(job)).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(job.device.identity).font(.caption2.monospaced()).foregroundStyle(.secondary)
+            if job.isActive { ProgressView(value: job.progress) }
+            if !job.isActive, job.sha256 != nil {
+                HStack {
+                    Text(copyLabel).font(.caption)
+                    Button("Revérifier") { refresh += 1 }
+                    if copy == .verified && job.state == "downloaded" && job.analysisPending != true {
+                        Button("Analyser cette copie") { Task { await store.analyzeCopy(id: job.id) } }
+                            .disabled(store.isBusy || store.mutationsBlocked)
+                    } else if copy != nil && copy != .verified && job.analysisPending == true {
+                        Button("Retrouver la copie…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseDirectories = false
+                            if panel.runModal() == .OK, let url = panel.url {
+                                Task { await store.analyzeCopy(id: job.id, at: url) }
+                            }
+                        }.disabled(store.isBusy || store.mutationsBlocked)
+                    }
+                }.controlSize(.small)
+            }
+            if let error = job.error { Text(error).font(.caption).foregroundStyle(.orange) }
+        }
+        .task(id: [job.id, job.state, job.localPath ?? "", job.sha256 ?? "", String(refresh)]) {
+            copy = nil
+            guard !job.isActive, job.sha256 != nil else { return }
+            let result = await USBLocalCopy.inspect(job)
+            if !Task.isCancelled { copy = result }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { refresh += 1 } }
+    }
+
+    private var copyLabel: String {
+        switch copy {
+        case nil: "Vérification de la copie…"
+        case .verified: "Copie disponible · SHA vérifié"
+        case .changed: "Copie modifiée · SHA ou taille différents"
+        case .unavailable: "Copie indisponible"
+        }
+    }
+
     private func status(_ job: USBLogTransfer) -> String {
         switch job.state {
         case "queued": return job.device.identity == store.device?.identity ? "En attente" : "Attente de cet appareil"
         case "downloading": return "Téléchargement \(Int(job.progress * 100)) %"
         case "importing": return "Analyse…"
-        case "downloaded": return "Copie vérifiée"
+        case "downloaded":
+            if job.analysisPending == true { return "Analyse en attente" }
+            return job.analysisPending == false ? "Collecté en copie seule" : "Collecté"
         case "complete": return "Analysé"
         case "interrupted": return "Interrompu · reprise manuelle"
         default: return "Échec · reprise manuelle"

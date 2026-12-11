@@ -7,6 +7,8 @@ struct GCSCollectionView: View {
     @ObservedObject var store: GCSStore
     @ObservedObject var library: LibraryStore
     let dark: Bool
+    @State private var mqttPort = "1999"
+    @State private var httpsPort = "8080"
     @State private var droneSearch = ""
     @State private var fileSearch = ""
     @State private var showTransfers = false
@@ -276,7 +278,36 @@ struct GCSCollectionView: View {
                 set: { store.chooseAuthenticatedGCS($0) }
             ))
             .disabled(mutationsBlocked || store.isConnected || store.isConnecting || store.isBusy)
-            .help("Bloque la connexion au protocole Drotek actuel. Utilisez le mode historique sur un réseau de confiance.")
+            .help("Vérifie l’identité de la GCS sur les connexions MQTT et HTTPS.")
+
+            if store.requireAuthenticatedPeer {
+                HStack {
+                    TextField("Port MQTT TLS", text: $mqttPort).frame(maxWidth: 96)
+                    TextField("Port HTTPS", text: $httpsPort).frame(maxWidth: 96)
+                    Button("Choisir l’autorité TLS…") {
+                        guard let mqtt = Int(mqttPort), let https = Int(httpsPort) else {
+                            store.errorMessage = "Saisissez les ports MQTT et HTTPS (1 à 65535)."; return
+                        }
+                        let panel = NSOpenPanel()
+                        panel.title = "Autorité de confiance pour " + store.host
+                        panel.prompt = "Utiliser ce certificat"
+                        panel.canChooseDirectories = false
+                        guard panel.runModal() == .OK, let url = panel.url else { return }
+                        do { try store.configureTLS(certificate: url, mqttPort: mqtt, httpsPort: https) }
+                        catch { store.errorMessage = error.localizedDescription }
+                    }
+                }
+                .disabled(mutationsBlocked || store.isConnected || store.isConnecting || store.isBusy)
+                .onAppear {
+                    if let peer = store.transportTrust.endpoint {
+                        mqttPort = String(peer.mqttPort); httpsPort = String(peer.httpsPort)
+                    }
+                }
+                if let peer = store.transportTrust.endpoint {
+                    Text("Autorité configurée pour \(peer.host) · MQTT TLS \(peer.mqttPort) · HTTPS \(peer.httpsPort)")
+                        .font(.caption).textSelection(.enabled)
+                }
+            }
 
             Text("\(store.drones.filter(\.isOnline).count) drones disponibles · lecture des logs uniquement")
                 .font(.system(size: 11)).foregroundStyle(palette.secondary)

@@ -20,47 +20,51 @@ SIGNATURE = base64.b64encode(bytes(range(64))).decode()
 
 
 class UpdateFeedTests(unittest.TestCase):
-    def test_intel_uses_distinct_feed_and_never_invents_sparkle_hardware_filter(self):
-        info = self.metadata(channel="stable", architecture="x86_64")
-        self.assertTrue(info["SUFeedURL"].endswith("/updates/stable-intel/appcast.xml"))
-        self.assertEqual(info["SUPublicEDKey"], self.metadata(channel="stable")["SUPublicEDKey"])
-        xml = ET.fromstring(feed.feed_xml(info, "https://example.org/KataLog-0.6.0-macOS-x86_64.zip", 100, "Intel", "stable"))
-        self.assertIsNone(xml.find("channel/item/{" + feed.SPARKLE + "}hardwareRequirements"))
+    def test_intel_archive_and_feed_configuration_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "arm64 requise"):
+            self.metadata(channel="stable", architecture="x86_64")
+        with self.assertRaisesRegex(ValueError, "chemin du flux"):
+            feed.configured_info({}, "stable", "https://example.org/updates/stable-intel/appcast.xml", KEY, "arm64")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            info = self.metadata(channel="stable")
+            archive = self.archive(root, dict(info, KatalogArchitecture="x86_64"))
+            with self.assertRaisesRegex(ValueError, "arm64 requise"):
+                feed.archive_info(archive)
             archive = self.archive(root, info)
-            manifest = feed.prepare(archive, "https://example.org/" + archive.name, root / "feed", "Intel", "stable", draft=True, architecture="x86_64")
-            self.assertEqual(manifest["architecture"], "x86_64")
-            self.assertEqual(manifest["feedURL"], info["SUFeedURL"])
+            with self.assertRaisesRegex(ValueError, "Architecture incohérente"):
+                feed.archive_info(self.archive(root, info, helper_architecture="x86_64"))
+            moved = archive.with_name("other.zip")
+            self.archive(root, info).rename(moved)
+            with self.assertRaisesRegex(ValueError, "nom de l’archive"):
+                feed.archive_info(moved)
+            old = self.archive(root, dict(info, LSMinimumSystemVersion="15.0"))
+            with self.assertRaisesRegex(ValueError, "Minimum macOS incompatible"):
+                feed.archive_info(old)
 
-    def test_architecture_feed_manifest_and_filename_must_agree(self):
-        for architecture, incorrect in (("arm64", "x86_64"), ("x86_64", "arm64")):
-            with self.subTest(architecture=architecture):
-                correct = self.metadata(channel="stable", architecture=architecture)
-                other_feed = self.metadata(channel="stable", architecture=incorrect)["SUFeedURL"]
-                with self.assertRaisesRegex(ValueError, "chemin du flux"):
-                    feed.configured_info({}, "stable", other_feed, KEY, architecture)
-                with self.assertRaisesRegex(ValueError, "architecture"):
-                    feed.configured_info(correct, architecture=incorrect)
-                with tempfile.TemporaryDirectory() as directory:
-                    root = Path(directory)
-                    archive = self.archive(root, correct)
-                    with self.assertRaisesRegex(ValueError, "Architecture incohérente"):
-                        feed.archive_info(archive, incorrect)
-                    moved = archive.with_name(archive.name.replace(architecture, incorrect))
-                    archive.rename(moved)
-                    with self.assertRaisesRegex(ValueError, "nom de l’archive"):
-                        feed.archive_info(moved, architecture)
-                    moved.rename(archive)
-                    with zipfile.ZipFile(archive) as source:
-                        entries = {name: source.read(name) for name in source.namelist()}
-                    name = "KataLog.app/Contents/Helpers/KataLogEngine.app/Contents/Resources/runtime-manifest.json"
-                    entries[name] = json.dumps({"architecture": incorrect}).encode()
-                    with zipfile.ZipFile(archive, "w") as target:
-                        for name, value in entries.items():
-                            target.writestr(name, value)
-                    with self.assertRaisesRegex(ValueError, "Architecture incohérente"):
-                        feed.archive_info(archive, architecture)
+    def test_promotion_checks_platform_of_exact_build_in_serialized_feed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            feed_path = Path(directory) / "appcast.xml"
+            original = feed.feed_xml(self.metadata(), "https://example.org/app.zip", 12, "Test", "stable")
+            feed_path.write_bytes(original)
+            feed.verify_platform(feed_path, 9)
+            for field, value in (("minimumSystemVersion", "15.0"), ("maximumSystemVersion", "28.0"),
+                                 ("hardwareRequirements", "x86_64")):
+                for mode in ("change", "drop", "duplicate"):
+                    tree = ET.fromstring(original)
+                    item = tree.find("channel/item")
+                    element = item.find("{" + feed.SPARKLE + "}" + field)
+                    if mode == "change":
+                        element.text = value
+                    elif mode == "drop":
+                        item.remove(element)
+                    else:
+                        item.append(element)
+                    ET.ElementTree(tree).write(feed_path)
+                    with self.subTest(field=field, mode=mode), self.assertRaisesRegex(ValueError, field):
+                        feed.verify_platform(feed_path, 9)
+            with self.assertRaisesRegex(ValueError, "exactement une entrée"):
+                feed.verify_platform(feed_path, 8)
 
     def test_ui_review_preview_cannot_activate_feed_or_become_update_archive(self):
         info = dict(CFBundleIdentifier="com.mehdiguiard.katalog.preview06", CFBundleShortVersionString="0.6.0",
@@ -78,18 +82,18 @@ class UpdateFeedTests(unittest.TestCase):
 
     def metadata(self, *, channel="disabled", build="9", architecture="arm64"):
         info = dict(CFBundleIdentifier="com.mehdiguiard.katalog", CFBundleShortVersionString="0.6.0",
-                    CFBundleVersion=build, LSMinimumSystemVersion="15.0")
+                    CFBundleVersion=build, LSMinimumSystemVersion="27.0")
         return feed.configured_info(info, channel,
                                     "https://updates.example.org/updates/" + channel + ("-intel" if architecture == "x86_64" else "") + "/appcast.xml" if channel != "disabled" else None,
                                     KEY if channel != "disabled" else None, architecture)
 
-    def archive(self, directory, info):
+    def archive(self, directory, info, helper_architecture=None):
         archive = directory / ("KataLog-0.6.0-macOS-" + info["KatalogArchitecture"] + ".zip")
         with zipfile.ZipFile(archive, "w") as output:
             output.writestr("KataLog.app/Contents/Info.plist", plistlib.dumps(info))
             output.writestr("KataLog.app/Contents/Resources/synthetic.txt", "fabricated update fixture")
             output.writestr("KataLog.app/Contents/Helpers/KataLogEngine.app/Contents/Resources/runtime-manifest.json",
-                            json.dumps({"architecture": info["KatalogArchitecture"]}))
+                            json.dumps({"architecture": helper_architecture or info["KatalogArchitecture"], "minimumMacOS": "27.0"}))
         return archive
 
     def test_disabled_configuration_has_no_feed_key_or_automatic_activity(self):
@@ -126,7 +130,8 @@ class UpdateFeedTests(unittest.TestCase):
                                                   "Correction <test> & fiabilité\nSeconde ligne", channel, SIGNATURE))
             item = document.find("channel/item")
             self.assertEqual(item.findtext("{" + feed.SPARKLE + "}version"), "9")
-            self.assertEqual(item.findtext("{" + feed.SPARKLE + "}minimumSystemVersion"), "15.0.0")
+            self.assertEqual(item.findtext("{" + feed.SPARKLE + "}minimumSystemVersion"), "27.0")
+            self.assertEqual(item.findtext("{" + feed.SPARKLE + "}maximumSystemVersion"), "28a0")
             self.assertEqual(item.findtext("{" + feed.SPARKLE + "}hardwareRequirements"), "arm64")
             self.assertEqual(item.findtext("{" + feed.SPARKLE + "}channel"), "staging" if channel == "staging" else None)
             self.assertEqual(item.find("enclosure").get("{" + feed.SPARKLE + "}edSignature"), SIGNATURE)
@@ -183,7 +188,7 @@ class UpdateFeedTests(unittest.TestCase):
                 if str(arguments[-1]).endswith(".zip"):
                     return SIGNATURE
                 candidate = Path(arguments[-1])
-                candidate.write_bytes(b"<!-- synthetic embedded feed signature -->\n" + candidate.read_bytes())
+                candidate.write_bytes(candidate.read_bytes() + b"\n<!-- synthetic embedded feed signature -->")
                 return ""
             with patch.object(feed, "tool", side_effect=tool):
                 result = feed.prepare(archive, "https://example.org/" + archive.name, work / "signed", "Synthetic", "staging",

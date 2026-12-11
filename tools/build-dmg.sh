@@ -2,6 +2,7 @@
 set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
+python3 tools/check-native-host.py --architecture arm64 --major 27 > /dev/null
 tools_dir="${KATALOG_DMG_BUILD_DIR:-/private/tmp/katalog-dmg-tools}"
 require_supported_python() {
     "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else "DMG tooling requires Python 3.10 or later. Set KATALOG_DMG_PYTHON and use a new KATALOG_DMG_BUILD_DIR.")'
@@ -19,7 +20,7 @@ if [[ -z "$app_path" ]]; then
 fi
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app_path/Contents/Info.plist")"
 target_arch="$(/usr/libexec/PlistBuddy -c 'Print KatalogArchitecture' "$app_path/Contents/Info.plist")"
-case "$target_arch" in arm64|x86_64) ;; *) printf 'Architecture du bundle invalide.\n' >&2; exit 1 ;; esac
+case "$target_arch" in arm64) ;; *) printf 'Architecture du bundle invalide.\n' >&2; exit 1 ;; esac
 if [[ "${KATALOG_ARCH:-$target_arch}" != "$target_arch" ]]; then
     printf 'KATALOG_ARCH ne correspond pas à l’app à empaqueter.\n' >&2
     exit 1
@@ -33,9 +34,8 @@ args=(--app "$app_path" --output "$output_path" --identity "${KATALOG_SIGN_IDENT
 if [[ -n "${KATALOG_NOTARY_PROFILE:-}" ]]; then
     args+=(--notary-profile "$KATALOG_NOTARY_PROFILE")
 fi
-case "${KATALOG_DMG_SKIP_RUNTIME:-0}" in
-    0) ;;
-    1) args+=(--skip-runtime) ;;
-    *) printf 'KATALOG_DMG_SKIP_RUNTIME doit valoir 0 ou 1.\n' >&2; exit 1 ;;
-esac
+if [[ "${KATALOG_DMG_SKIP_RUNTIME:-0}" != 0 ]]; then
+    printf 'Une qualification native macOS 27 arm64 est requise pour le DMG.\n' >&2
+    exit 1
+fi
 "$tools_dir/bin/python3" tools/build-dmg.py "${args[@]}"

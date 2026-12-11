@@ -14,14 +14,19 @@ if [[ "$(/usr/bin/uname -s)" != Darwin || "$(/usr/bin/uname -m)" != "$target_arc
     printf 'L’app doit être construite sur un Mac natif %s, sans Rosetta.\n' "$target_arch" >&2
     exit 1
 fi
+if [[ "$(/usr/bin/sw_vers -productVersion | cut -d. -f1)" != 27 ]]; then
+    printf 'KataLog requiert macOS 27.x.\n' >&2
+    exit 1
+fi
+export MACOSX_DEPLOYMENT_TARGET=27.0
 export KATALOG_ARCH="$target_arch"
 export KATALOG_ENGINE_BUILD_DIR="${KATALOG_ENGINE_BUILD_DIR:-/private/tmp/katalog-engine-build-$target_arch}"
 build_dir="${KATALOG_BUILD_DIR:-/private/tmp/katalog-swift-build-$target_arch}"
 configuration="${KATALOG_CONFIGURATION:-release}"
 sign_identity="${KATALOG_SIGN_IDENTITY:--}"
 output_dir="${KATALOG_DIST_DIR:-$project_dir/dist}"
-version="${KATALOG_VERSION:-0.9.1}"
-build_number="${KATALOG_BUILD_NUMBER:-29}"
+version="${KATALOG_VERSION:-0.10.0}"
+build_number="${KATALOG_BUILD_NUMBER:-30}"
 update_channel="${KATALOG_UPDATE_CHANNEL:-disabled}"
 update_feed_url="${KATALOG_UPDATE_FEED_URL:-}"
 update_public_key="${KATALOG_UPDATE_PUBLIC_KEY:-}"
@@ -191,7 +196,7 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key><string>KataLog</string>
   <key>NSLocalNetworkUsageDescription</key><string>KataLog se connecte à votre GCS pour découvrir votre flotte et récupérer ses logs.</string>
   <key>NSDesktopFolderUsageDescription</key><string>KataLog accède aux dossiers de logs choisis sur votre Bureau pour les analyser et y conserver les copies collectées.</string>
-  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

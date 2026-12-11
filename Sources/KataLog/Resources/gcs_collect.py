@@ -7,7 +7,9 @@ and avoid running another FTP client for that drone during collection.
 """
 
 import argparse
+import base64
 import contextlib
+from contextvars import ContextVar
 import errno
 import hashlib
 import http.client
@@ -20,13 +22,14 @@ import select
 import shutil
 import signal
 import socket
+import ssl
 import stat
 import struct
 import sys
 import time
 from urllib.parse import quote
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid as uuid_module
 
 
@@ -182,6 +185,36 @@ def emit(event, **fields):
     print(json.dumps({"event": event, **fields}, ensure_ascii=False, allow_nan=False), flush=True)
 
 
+class TLSPeer:
+    """One immutable trust decision for both sockets in this collector invocation."""
+
+    def __init__(self, ca_der_base64, host, port, https_port):
+        if len(ca_der_base64) > 48 * 1024:
+            raise CollectionError("Certificat d’autorité trop volumineux.")
+        der = base64.b64decode(ca_der_base64, validate=True)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.hostname_checks_common_name = False
+        self.context.load_verify_locations(cadata=der)
+        if self.context.get_ca_certs(binary_form=True) != [der]:
+            raise CollectionError("Choisissez un certificat d’autorité de certification (CA).")
+        self.host = host.lower()
+        self.mqtt_port, self.https_port = port, https_port
+        self.proof = {"host": self.host, "mqttPort": port, "httpsPort": https_port,
+                      "caSHA256": hashlib.sha256(der).hexdigest()}
+        self.directory = "GCS-TLS-" + hashlib.sha256(
+            json.dumps(self.proof, sort_keys=True).encode()).hexdigest()
+
+    def check_endpoint(self, host, port, expected_port):
+        if self.host != host.lower() or port != expected_port:
+            raise CollectionError("Le point de connexion ne correspond pas à la configuration TLS.")
+
+
+# Each helper handles one CLI action. Scope the trust decision across all
+# nested MQTT/listing, recovery and HTTP calls, including retries.
+TLS_PEER = ContextVar("gcs_tls_peer", default=None)
+
+
 def valid_uuid(value):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]{24}", value):
         raise CollectionError("UUID attendu : 24 caractères hexadécimaux.")
@@ -263,7 +296,12 @@ class MQTT:
         self.ping_sent = None
         self.topics = set(topics)
         try:
+            peer = TLS_PEER.get()
+            if peer:
+                peer.check_endpoint(host, port, peer.mqtt_port)
             self.sock = socket.create_connection((valid_host(host), valid_port(port)), timeout=timeout)
+            if peer:
+                self.sock = peer.context.wrap_socket(self.sock, server_hostname=host)
             self.sock.settimeout(3)
             self.send(0x10, mqtt_string("MQTT") + bytes((4, 2, 0, 20)) +
                       mqtt_string("katalog-" + uuid_module.uuid4().hex[:20]))
@@ -343,7 +381,8 @@ class MQTT:
             if now - self.last_sent >= 10 and self.ping_sent is None:
                 self.send(0xC0, b"")
                 self.ping_sent = now
-            if select.select([self.sock], [], [], min(0.5, deadline - now))[0]:
+            buffered_tls = isinstance(self.sock, ssl.SSLSocket) and self.sock.pending()
+            if buffered_tls or select.select([self.sock], [], [], min(0.5, deadline - now))[0]:
                 data = self.sock.recv(65536)
                 if not data:
                     raise CollectionError("Connexion MQTT interrompue.", retryable=True)
@@ -538,7 +577,10 @@ def inventory(host, port, identity, destination=None, report=None):
         last_report = 0
         for index, item in enumerate(result):
             target = local_target(destination, identity, item["path"], create=False)
-            record = cache_record(target, {"uuid": identity, "path": item["path"], "size": item["size"]})
+            source = {"uuid": identity, "path": item["path"], "size": item["size"]}
+            if peer := TLS_PEER.get():
+                source["tlsPeer"] = peer.proof
+            record = cache_record(target, source)
             item["isDownloaded"] = record is not None
             if record is not None:
                 item["localPath"] = str(target)
@@ -597,7 +639,9 @@ def local_target(destination, identity, remote, *, create=True):
     # Only the UI may create its initial app-owned folder. A disappeared custom
     # root must not be recreated, including after the Swift preflight check.
     root = validate_destination(destination)
-    target = root / identity / PurePosixPath(remote).relative_to(LOG_ROOT)
+    peer = TLS_PEER.get()
+    base = root / peer.directory if peer else root
+    target = base / identity / PurePosixPath(remote).relative_to(LOG_ROOT)
     directory = root
     for part in target.relative_to(root).parts[:-1]:
         directory = directory / part
@@ -648,6 +692,7 @@ def cache_record(target, source):
 
 def record_matches_source(record, source):
     return (isinstance(record, dict) and isinstance(record.get("source"), dict)
+            and record["source"].get("tlsPeer") == source.get("tlsPeer")
             and all(record["source"].get(key) == source.get(key) for key in ("uuid", "path", "size"))
             and isinstance(record.get("sha256"), str)
             and re.fullmatch(r"[a-f0-9]{64}", record["sha256"]) is not None)
@@ -828,6 +873,8 @@ def load_http_resume(target, source):
             raise ValueError("partial")
         # Unlike completed cache entries, remote staging is bound to its endpoint.
         if old_source != source:
+            if old_source.get("tlsPeer") != source.get("tlsPeer"):
+                raise LocalResumeConflict("La preuve de reprise provient d’une autre connexion.")
             discard_http_resume(target, record)
             return None
         return record
@@ -914,9 +961,15 @@ class HTTPBodyReader:
 
 def copy_http(host, http_port, staging, part, expected, report, *, target=None, source=None, resume=None):
     http_host = "[" + host.replace("%", "%25") + "]" if ":" in host else host
-    url = "http://%s:%s/downloadFile/%s" % (http_host, http_port, quote(PurePosixPath(staging).name, safe=""))
+    peer = TLS_PEER.get()
+    handlers = [ProxyHandler({}), NoRedirect()]
+    if peer:
+        peer.check_endpoint(host, http_port, peer.https_port)
+        handlers.append(HTTPSHandler(context=peer.context))
+    scheme = "https" if peer else "http"
+    url = "%s://%s:%s/downloadFile/%s" % (scheme, http_host, http_port, quote(PurePosixPath(staging).name, safe=""))
     # Never inherit a workstation's HTTP proxy or follow a server redirect.
-    opener = build_opener(ProxyHandler({}), NoRedirect())
+    opener = build_opener(*handlers)
     resuming = bool(resume)
     total = min(resume["bytes"], expected - 1) if resuming else 0
     headers = {"Accept-Encoding": "identity"}
@@ -1065,6 +1118,8 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
     target = local_target(destination, identity, remote)
     source = {"host": host.lower(), "port": port, "httpPort": http_port,
               "uuid": identity, "path": remote, "size": expected}
+    if peer := TLS_PEER.get():
+        source["tlsPeer"] = peer.proof
     recover_pending_commit(target, source)
     record = cache_record(target, source)
     if record:
@@ -1225,12 +1280,14 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     args = None
+    tls_token = None
     try:
         parser = ArgumentParser(description=__doc__)
         parser.add_argument("command", choices=("discover", "inventory", "download"))
         parser.add_argument("--host", required=True)
         parser.add_argument("--port", type=int, default=1999)
         parser.add_argument("--http-port", type=int, default=8080)
+        parser.add_argument("--tls-ca-der", help="Autorité TLS publique DER en base64, appliquée à MQTT et HTTPS.")
         parser.add_argument("--uuid")
         parser.add_argument("--remote")
         parser.add_argument("--size", type=int)
@@ -1238,6 +1295,8 @@ def main(argv=None):
         parser.add_argument("--reserved-bytes", type=int, default=0)
         args = parser.parse_args(argv)
         host, port = valid_host(args.host), valid_port(args.port)
+        if args.tls_ca_der is not None:
+            tls_token = TLS_PEER.set(TLSPeer(args.tls_ca_der, host, port, valid_port(args.http_port)))
         if args.command == "discover":
             discover(host, port)
         else:
@@ -1265,6 +1324,8 @@ def main(argv=None):
             error.close()
         return 1
     finally:
+        if tls_token is not None:
+            TLS_PEER.reset(tls_token)
         if args is not None and args.command == "discover":
             emit("connection", connected=False)
 

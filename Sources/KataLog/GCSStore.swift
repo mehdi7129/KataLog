@@ -20,10 +20,17 @@ final class GCSStore: ObservableObject {
     @Published var host: String {
         didSet {
             if terminationRequested { host = oldValue }
-            else if host != oldValue { cancelPendingDiscoveryReconnect() }
+            else if host != oldValue {
+                cancelPendingDiscoveryReconnect()
+                if requireAuthenticatedPeer && !isApplyingRestoredState &&
+                    transportTrust.cacheScope(for: oldValue) != transportTrust.cacheScope(for: host) {
+                    clearTransportPreview()
+                }
+            }
         }
     }
     @Published private(set) var requireAuthenticatedPeer = false
+    @Published private(set) var transportTrust = GCSTransportTrust()
     @Published private(set) var isConnected = false
     @Published private(set) var isConnecting = false
     @Published private(set) var isBusy = false { didSet { updateCollectionActivity() } }
@@ -52,7 +59,7 @@ final class GCSStore: ObservableObject {
     private var knownAnalysisHashes: Set<String> = []
     lazy var usb = USBCollectionStore(stateDirectory: stateURL.deletingLastPathComponent())
     private var usbObservation: AnyCancellable?
-    var isCollectionBusy: Bool { isBusy || usb.isBusy }
+    var isCollectionBusy: Bool { isBusy || usb.isBusy || usb.pendingWrites > 0 }
     var isInventoryBusy: Bool { inventoryTask != nil }
     private let stateURL: URL
     private let legacyStateURL: URL
@@ -108,7 +115,7 @@ final class GCSStore: ObservableObject {
     private var legacyTransfers: [GCSTransfer] = []
     private let initialDestination: URL?
     private let collectorOverride: URL?
-    private let discoveryEvents: (URL, String) -> AsyncThrowingStream<GCSCollectorEvent, Error>
+    private let discoveryEvents: (URL, [String]) -> AsyncThrowingStream<GCSCollectorEvent, Error>
     private let snapshotOverride: (() -> FleetSnapshot)?
     private let importOverride: ((URL, String?) async throws -> FleetSnapshot)?
     private let directoryIssueOverride: (@Sendable (URL) -> String?)?
@@ -221,27 +228,6 @@ final class GCSStore: ObservableObject {
 
     // Called by model updates, never by SwiftUI getters. A failed read preserves
     // only the last explicit snapshot for this batch and authorized fleet.
-    private func loadInitialCounts(_ recovered: Result<GCSQueueCounts, Error>?) {
-        // Background maintenance may own the repository lock. Its final save or
-        // the existing timer refreshes counts after the gate is released.
-        guard !isMaintenanceBlocked else { return }
-        do {
-            if let queueStorageIssue { throw AnalysisError.unavailable(queueStorageIssue) }
-            let progress: GCSBatchProgress, retryable: Int, total: Int
-            if let queueRepository {
-                let counts = try recovered?.get() ?? queueRepository.counts(batchID: currentBatchID, authorizedUUIDs: allowedUUIDs, overlay: dirtyTransfers)
-                progress = counts.progress; retryable = counts.retryable; total = counts.total
-            } else {
-                guard hasCompleteInMemoryQueue else { throw AnalysisError.unavailable("La file complète ne peut pas être lue.") }
-                progress = GCSBatchProgress(transfers: queue.filter { $0.batchID == currentBatchID })
-                retryable = queue.filter { $0.isRetryable && allowedUUIDs.contains($0.droneUUID) }.count
-                total = queue.count
-            }
-            countsSnapshot = CountsSnapshot(selection: countsSelection, queueRevision: queueRevision,
-                                            progress: progress, retryable: retryable, total: total)
-            countsError = nil
-        } catch { countsError = error.localizedDescription }
-    }
     func refreshQueueCounts() {
         guard !isMaintenanceBlocked else { return }
         countsAgain = true
@@ -366,97 +352,191 @@ final class GCSStore: ObservableObject {
     private var pendingAttachmentReconnect = false
     private var connectedHost: String?
     private var lastSave = Date.distantPast
+    private let openedAfterRecovery: Bool
     private var startupStorageDeferred = false
     private var isReconcilingClients = false
     private var reconciledClientIDs: Set<String>?
 
-    init(storageDirectory: URL? = nil, collector: URL? = nil,
+    convenience init(storageDirectory: URL? = nil, collector: URL? = nil,
          snapshot: (() -> FleetSnapshot)? = nil,
          importer: ((URL, String?) async throws -> FleetSnapshot)? = nil,
          directoryIssue: (@Sendable (URL) -> String?)? = nil,
          previewConfiguration: AppPreviewConfiguration = AppPreviewConfiguration(),
          applicationSupportDirectory: URL? = nil,
          inventoryRetryClock: @escaping () -> Date = Date.init,
-         discoveryEvents: @escaping (URL, String) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, host in
-             GCSProcessService.events(script: script, arguments: ["discover", "--host", host, "--port", "1999"])
+         discoveryEvents: @escaping (URL, [String]) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, arguments in
+             GCSProcessService.events(script: script, arguments: arguments)
          }) {
+        let base = previewConfiguration.libraryDirectory(storageDirectory: storageDirectory,
+                                                        applicationSupportDirectory: applicationSupportDirectory)
+        self.init(opening: Self.readOpening(in: base, directoryIssue: directoryIssue, includeUSB: false), collector: collector,
+                  snapshot: snapshot, importer: importer, directoryIssue: directoryIssue,
+                  inventoryRetryClock: inventoryRetryClock, discoveryEvents: discoveryEvents)
+    }
+
+    /// Used by both production workspaces. No actions are exposed until the
+    /// immutable startup generation, including its counts, is ready.
+    static func open(in directory: URL, afterStartupRecovery: Bool = false) async -> GCSStore {
+        let opening = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: readOpening(in: directory, directoryIssue: nil, includeUSB: true))
+            }
+        }
+        return GCSStore(opening: opening, openedAfterRecovery: afterStartupRecovery)
+    }
+
+    private struct Opening: Sendable {
+        let directory: URL
+        let initialDestination: URL?
+        let deferred: Bool
+        var state: GCSCollectionState
+        var repository: GCSQueueRepository?
+        var migrated = false
+        var issue: String?
+        var dirtyIDs: Set<String> = []
+        var indexes: (sources: [GCSTransferSource: Int], ids: [String: Int]) = ([:], [:])
+        var trust = GCSTransportTrust()
+        var counts: Result<GCSQueueCounts, Error>?
+        var fleet: Result<GCSFleetObservationState, Error>?
+        var usb: Result<USBCollectionState?, Error>?
+        var destinationIssue: String?
+    }
+
+    private nonisolated static func readOpening(in directory: URL, directoryIssue: (@Sendable (URL) -> String?)?,
+                                                includeUSB: Bool) -> Opening {
+        let files = FileManager.default
+        let settings = directory.appendingPathComponent("gcs-settings.json")
+        let legacy = directory.appendingPathComponent("gcs-collection.json")
+        let database = directory.appendingPathComponent("gcs-queue.sqlite")
+        let input = files.fileExists(atPath: settings.path) ? settings : legacy
+        let hasSettings = files.fileExists(atPath: input.path)
+        let defaultFolder = directory.appendingPathComponent("Collected Logs")
+        var result = Opening(directory: directory, initialDestination: hasSettings ? nil : defaultFolder,
+            deferred: LibraryStorageService.hasPendingRestore(in: directory),
+            state: GCSCollectionState(downloadDirectory: defaultFolder.path))
+        guard !result.deferred else {
+            // Never interpret a partially installed generation during startup recovery.
+            if includeUSB { result.usb = .success(nil) }
+            return result
+        }
+        if hasSettings {
+            do {
+                let saved = try JSONDecoder().decode(GCSCollectionState.self, from: Data(contentsOf: input))
+                guard saved.schemaVersion == 1 else { throw AnalysisError.schema(saved.schemaVersion) }
+                if let version = saved.queueStorageVersion, version != 1 { throw AnalysisError.schema(version) }
+                result.state = saved
+            } catch {
+                result.issue = "La file enregistrée n’a pas pu être ouverte. Le fichier original est conservé ; restaurez une sauvegarde avant de collecter."
+            }
+        }
+        result.trust = GCSTransportTrust.load(in: directory)
+        result.trust.reconcile(&result.state)
+        let batch = result.state.currentBatchID ?? UUID().uuidString
+        result.state.currentBatchID = batch
+        let allowed = Set(result.state.allowedUUIDs.filter(GCSIdentity.isValid).map { $0.uppercased() })
+        result.state.allowedUUIDs = allowed
+        if files.fileExists(atPath: database.path) {
+            do {
+                let repository = try GCSQueueRepository(url: database, readOnly: true)
+                result.migrated = try repository.hasMigratedLegacy
+                if result.migrated {
+                    let recovered = try repository.recoveredQueue(batchID: batch, authorizedUUIDs: allowed)
+                    result.state.queue = recovered.transfers
+                    result.counts = recovered.counts
+                }
+                result.repository = repository
+            } catch { result.issue = error.localizedDescription }
+        } else if result.state.queueStorageVersion != nil {
+            result.issue = "La file SQLite enregistrée est absente. Restaurez une sauvegarde avant de relancer la collecte."
+        }
+        if !result.migrated {
+            for index in result.state.queue.indices {
+                result.state.queue[index].recoverAfterRelaunch()
+                if result.state.queue[index].batchID == nil { result.state.queue[index].batchID = batch }
+            }
+        }
+        let queue = result.state.queue
+        let dirty = queue.filter { !$0.isSuccessful }
+        result.dirtyIDs = Set(dirty.map(\.id))
+        result.indexes = makeQueueIndexes(queue)
+        if result.counts == nil {
+            result.counts = Result {
+                if let repository = result.repository {
+                    return try repository.counts(batchID: batch, authorizedUUIDs: allowed, overlay: dirty)
+                }
+                return GCSQueueCounts(progress: GCSBatchProgress(transfers: queue.filter { $0.batchID == batch }),
+                    retryable: queue.filter { $0.isRetryable && allowed.contains($0.droneUUID) }.count, total: queue.count)
+            }
+        }
+        result.fleet = Result { try GCSFleetObservationStore.read(file: directory.appendingPathComponent("fleet.json")) }
+        let destination = URL(fileURLWithPath: result.state.downloadDirectory, isDirectory: true)
+        result.destinationIssue = directoryIssue.map { $0(destination) } ?? Self.directoryIssue(destination)
+        if includeUSB { result.usb = Result { try USBCollectionStore.readSnapshot(stateDirectory: directory) } }
+        return result
+    }
+
+    private init(opening: Opening, openedAfterRecovery: Bool = false, collector: URL? = nil, snapshot: (() -> FleetSnapshot)? = nil,
+                 importer: ((URL, String?) async throws -> FleetSnapshot)? = nil,
+                 directoryIssue: (@Sendable (URL) -> String?)? = nil,
+                 inventoryRetryClock: @escaping () -> Date = Date.init,
+                 discoveryEvents: @escaping (URL, [String]) -> AsyncThrowingStream<GCSCollectorEvent, Error> = { script, arguments in
+                     GCSProcessService.events(script: script, arguments: arguments)
+                 }) {
         self.inventoryRetryClock = inventoryRetryClock
         self.discoveryEvents = discoveryEvents
         collectorOverride = collector
         snapshotOverride = snapshot
         importOverride = importer
         directoryIssueOverride = directoryIssue
-        let base = previewConfiguration.libraryDirectory(storageDirectory: storageDirectory,
-                                                        applicationSupportDirectory: applicationSupportDirectory)
-        startupStorageDeferred = LibraryStorageService.hasPendingRestore(in: base)
+        self.openedAfterRecovery = openedAfterRecovery
+        let base = opening.directory, state = opening.state
+        startupStorageDeferred = opening.deferred
         stateURL = base.appendingPathComponent("gcs-settings.json")
         legacyStateURL = base.appendingPathComponent("gcs-collection.json")
         queueDatabaseURL = base.appendingPathComponent("gcs-queue.sqlite")
-        let inputStateURL = FileManager.default.fileExists(atPath: stateURL.path) ? stateURL : legacyStateURL
-        initialDestination = FileManager.default.fileExists(atPath: inputStateURL.path) ? nil : base.appendingPathComponent("Collected Logs")
-        var state = GCSCollectionState(downloadDirectory: base.appendingPathComponent("Collected Logs").path)
-        var loadError: String?
-        if !startupStorageDeferred, FileManager.default.fileExists(atPath: inputStateURL.path) {
-            do {
-                let saved = try JSONDecoder().decode(GCSCollectionState.self, from: Data(contentsOf: inputStateURL))
-                guard saved.schemaVersion == 1 else { throw AnalysisError.schema(saved.schemaVersion) }
-                if let queueVersion = saved.queueStorageVersion, queueVersion != 1 { throw AnalysisError.schema(queueVersion) }
-                state = saved
-            } catch {
-                loadError = "La file enregistrée n’a pas pu être ouverte. Le fichier original est conservé ; restaurez une sauvegarde avant de collecter."
-                queueStorageIssue = loadError
-            }
-        }
+        initialDestination = opening.initialDestination
+        queueStorageIssue = opening.issue
+        transportTrust = opening.trust
         host = state.host
         collectionClientID = state.collectionClientID
         requireAuthenticatedPeer = state.requireAuthenticatedPeer ?? false
         maxConcurrentDownloads = min(4, max(1, state.concurrentDownloads ?? GCSQueuePolicy.maxConcurrentDownloads))
         retryLimit = max(0, state.retryLimit ?? 0)
-        let restoredAllowedUUIDs = Set(state.allowedUUIDs.filter(GCSIdentity.isValid).map { $0.uppercased() })
-        allowedUUIDs = restoredAllowedUUIDs
-        let restoredBatchID = state.currentBatchID ?? UUID().uuidString
-        currentBatchID = restoredBatchID
-        var restoredCounts: Result<GCSQueueCounts, Error>?
-        if !startupStorageDeferred, let saved = try? JSONDecoder().decode(GCSCollectionState.self, from: Data(contentsOf: legacyStateURL)) { legacyTransfers = saved.queue }
-        if !startupStorageDeferred, FileManager.default.fileExists(atPath: queueDatabaseURL.path) {
-            do {
-                let repository = try GCSQueueRepository(url: queueDatabaseURL, readOnly: true)
-                if try repository.hasMigratedLegacy {
-                    let recovered = try repository.recoveredQueue(batchID: restoredBatchID, authorizedUUIDs: restoredAllowedUUIDs)
-                    state.queue = recovered.transfers
-                    restoredCounts = recovered.counts
-                }
-                queueRepository = repository; hasCompleteInMemoryQueue = false
-            } catch { loadError = error.localizedDescription; queueStorageIssue = loadError }
-        } else if state.queueStorageVersion != nil {
-            loadError = "La file SQLite enregistrée est absente. Restaurez une sauvegarde avant de relancer la collecte."
-            queueStorageIssue = loadError
-        }
-        for i in state.queue.indices { state.queue[i].recoverAfterRelaunch() }
-        for i in state.queue.indices where state.queue[i].batchID == nil { state.queue[i].batchID = currentBatchID }
-        if queueRepository == nil || (try? queueRepository?.hasMigratedLegacy) == false { legacyTransfers = state.queue }
+        allowedUUIDs = state.allowedUUIDs
+        currentBatchID = state.currentBatchID ?? UUID().uuidString
+        queueRepository = opening.repository
+        hasCompleteInMemoryQueue = opening.repository == nil
+        legacyTransfers = opening.migrated ? [] : state.queue
         queue = state.queue
-        dirtyTransferIDs = Set(state.queue.filter { !$0.isSuccessful }.map(\.id))
+        dirtyTransferIDs = opening.dirtyIDs
+        queueIDIndex = opening.indexes.ids
+        queueSourceIndex = opening.indexes.sources
         cachedFileCount = state.cachedFileCount ?? 0
         destinationPreviewFileCount = state.destinationPreviewFileCount
         expectedInventoryUUIDs = state.expectedInventoryUUIDs ?? []
         completedInventoryUUIDs = state.completedInventoryUUIDs ?? []
         inventoryFailures = state.inventoryFailures ?? [:]
         inventoryErrors = inventoryFailures.sorted { $0.key < $1.key }.map { "\($0.key.prefix(8))… : \($0.value)" }
-        isQueuePaused = state.queuePaused ?? false
+        isQueuePaused = openedAfterRecovery || (state.queuePaused ?? false)
         inventoryBusyUntil = state.inventoryBusyUntil ?? [:]
         downloadDirectory = URL(fileURLWithPath: state.downloadDirectory, isDirectory: true)
-        autoImport = state.autoImport; reconnect = state.reconnect
-        errorMessage = loadError
-        rebuildQueueIndexes()
+        autoImport = state.autoImport; reconnect = !openedAfterRecovery && state.reconnect
+        errorMessage = opening.issue
+        if let initial = opening.usb { usb = USBCollectionStore(stateDirectory: base, initialState: initial) }
+        if let fleet = opening.fleet { fleetObservations = makeFleetObservationStore(loaded: fleet) }
         if !startupStorageDeferred {
-            _ = fleetObservations
-            destinationSnapshot = DestinationSnapshot(url: downloadDirectory,
-                issue: directoryIssue.map { $0(downloadDirectory) } ?? Self.directoryIssue(downloadDirectory))
+            destinationSnapshot = DestinationSnapshot(url: downloadDirectory, issue: opening.destinationIssue)
+            switch opening.counts {
+            case .success(let counts) where opening.issue == nil:
+                countsSnapshot = CountsSnapshot(selection: countsSelection, queueRevision: queueRevision,
+                    progress: counts.progress, retryable: counts.retryable, total: counts.total)
+            case .failure(let error): countsError = opening.issue ?? error.localizedDescription
+            default: countsError = opening.issue
+            }
         }
-        loadInitialCounts(restoredCounts)
         termination = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification).sink { [weak self] _ in
-            self?.stopForTermination()
+            guard let self, self.library != nil else { return }
+            self.stopForTermination()
         }
     }
 
@@ -490,7 +570,7 @@ final class GCSStore: ObservableObject {
             try LibraryStore.removeConfigurationFiles(in: directory, names: names)
         }
         try await loadRestoredCollectionState()
-        try usb.reloadAfterRestore()
+        try await usb.reloadAfterRestore()
         collectionClientID = nil; isQueuePaused = false
         errorMessage = nil; statusMessage = nil; configurationDirty = true
     }
@@ -518,13 +598,14 @@ final class GCSStore: ObservableObject {
         updateCollectionActivity()
         library.hasExternalActivity = { [weak self] in self?.isCollectionBusy == true || (self?.pendingInventoryRetryCount ?? 0) > 0 || self?.isReconcilingClients == true || self?.isStorageTransitioning == true }
         library.willMaintainLibrary = { [weak self] in try await self?.flushPersistedStateForMaintenance() }
+        library.flushForRestore = { [weak self] in try await self?.flushPersistedStateForMaintenance(preservingIncompatibleQueue: true) }
         library.willRestoreLibrary = { [weak self] in try await self?.preparePersistedStorageForRestore() }
         library.didRestoreLibrary = { [weak self] in try await self?.reloadPersistedStateAfterRestore() }
         library.resetCollectionState = { [weak self] in try await self?.resetForApplication() }
         library.validateCollectionReset = { [weak self] in try await self?.validateResetForApplication() }
         library.clientDidDelete = { [weak self] id in try await self?.removeClientAttribution(id) }
         library.clientProfilesDidLoad = { [weak self] ids in try await self?.reconcileClientAttributions(validIDs: ids) }
-        if !library.isStartupBlocked && (startupStorageDeferred || library.recoveredAtStartup) {
+        if !library.isStartupBlocked && (startupStorageDeferred || (library.recoveredAtStartup && !openedAfterRecovery)) {
             startupStorageDeferred = true
             attachmentTask = Task { [weak self] in
                 guard let self else { return }
@@ -578,9 +659,9 @@ final class GCSStore: ObservableObject {
 
     private func removeClientAttribution(_ id: String) async throws {
         guard !isCollectionBusy else { throw AnalysisError.engine("Arrêtez la collecte avant de supprimer ce client.") }
-        try usb.removeClientAttribution(id)
         isReconcilingClients = true
         defer { isReconcilingClients = false }
+        try await usb.removeClientAttribution(id)
         await persistenceTask?.value
         if let repository = queueRepository {
             try await storageIO.perform { try repository.removeClientAttribution(id) }
@@ -601,9 +682,9 @@ final class GCSStore: ObservableObject {
             throw AnalysisError.engine("Arrêtez la collecte et attendez la fin de la maintenance avant de recharger les clients.")
         }
         if let queueStorageIssue { throw AnalysisError.engine(queueStorageIssue) }
-        try usb.reconcileClientAttributions(validIDs: validIDs)
         isReconcilingClients = true
         defer { isReconcilingClients = false }
+        try await usb.reconcileClientAttributions(validIDs: validIDs)
         await persistenceTask?.value
         if !repositoryWritable { try await writeState(duringMaintenance: true) }
         if let repository = queueRepository {
@@ -628,15 +709,36 @@ final class GCSStore: ObservableObject {
     }
 
     /// The library raises its maintenance gate before awaiting this durable drain.
-    func flushPersistedStateForMaintenance() async throws {
+    @discardableResult
+    func flushPersistedStateForMaintenance(preservingIncompatibleQueue: Bool = false) async throws -> URL? {
         guard !isCollectionBusy else { throw AnalysisError.unavailable("Arrêtez la collecte avant l’opération de stockage.") }
-        try usb.flushForMaintenance()
+        try await usb.flushForMaintenance()
         let previousTransition = isStorageTransitioning
         isStorageTransitioning = true
         defer { if !previousTransition { finishStorageTransition() } }
-        try await saveState(duringMaintenance: true)
+        var pendingCopy: URL?
+        do { try await saveState(duringMaintenance: true) }
+        catch is GCSIncompatibleWriter where preservingIncompatibleQueue {
+            // The helper preserves the original database, including rows outside
+            // the UI window. Preserve also the settings and outstanding in-memory
+            // jobs before releasing the old generation for explicit replacement.
+            var state = configurationSnapshot()
+            state.queue = queue; state.queueStorageVersion = nil
+            state.queuePaused = true; state.reconnect = false
+            let directory = stateURL.deletingLastPathComponent()
+                .appendingPathComponent("recovery-pending-gcs-" + UUID().uuidString)
+            let snapshot = state
+            pendingCopy = try await storageIO.perform {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700])
+                let file = directory.appendingPathComponent("gcs-collection.json")
+                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                return file
+            }
+        }
         fleetObservations.flush()
         if let error = fleetObservations.errorMessage { throw AnalysisError.engine(error) }
+        return pendingCopy
     }
 
     /// Restore changes files beneath this store. Reopen handles without reconnecting or starting work.
@@ -674,10 +776,10 @@ final class GCSStore: ObservableObject {
             queue = []; rebuildQueueIndexes(); legacyTransfers = []; dirtyTransferIDs = []; configurationDirty = false
             queueStorageIssue = "La file de collecte restaurée ne peut pas être lue : \(error.localizedDescription) Reconnectez après avoir restauré une sauvegarde valide ou corrigé les fichiers."
             errorMessage = queueStorageIssue
-            try? usb.reloadAfterRestore()
+            try? await usb.reloadAfterRestore()
             throw error
         }
-        try usb.reloadAfterRestore()
+        try await usb.reloadAfterRestore()
     }
 
     private func loadRestoredCollectionState() async throws {
@@ -707,6 +809,8 @@ final class GCSStore: ObservableObject {
         }
         try Task.checkCancellation()
         var state = loaded.0
+        transportTrust = GCSTransportTrust.load(in: stateURL.deletingLastPathComponent())
+        transportTrust.reconcile(&state)
         queueRepository = loaded.1; hasCompleteInMemoryQueue = loaded.1 == nil
         for index in state.queue.indices { state.queue[index].recoverAfterRelaunch() }
         currentBatchID = state.currentBatchID ?? UUID().uuidString
@@ -714,7 +818,7 @@ final class GCSStore: ObservableObject {
         legacyTransfers = state.queue
         queue = state.queue; dirtyTransferIDs = Set(queue.map(\.id))
         rebuildQueueIndexes()
-        host = state.host
+        isApplyingRestoredState = true; host = state.host; isApplyingRestoredState = false
         collectionClientID = state.collectionClientID
         requireAuthenticatedPeer = state.requireAuthenticatedPeer ?? false
         maxConcurrentDownloads = min(4, max(1, state.concurrentDownloads ?? GCSQueuePolicy.maxConcurrentDownloads))
@@ -733,7 +837,7 @@ final class GCSStore: ObservableObject {
         inventoryFailures = state.inventoryFailures ?? [:]
         inventoryErrors = inventoryFailures.sorted { $0.key < $1.key }.map { "\($0.key.prefix(8))… : \($0.value)" }
         inventoryBusyUntil = state.inventoryBusyUntil ?? [:]
-        queueStorageIssue = nil; isQueuePaused = true; configurationDirty = true; errorMessage = nil
+        queueStorageIssue = nil; persistenceError = nil; isQueuePaused = true; configurationDirty = true; errorMessage = nil
         statusMessage = "Collecte restaurée et mise en pause. Reconnectez la GCS pour reprendre explicitement."
         if !isMaintenanceBlocked { try await saveState() }
     }
@@ -747,19 +851,61 @@ final class GCSStore: ObservableObject {
         return nil
     }
 
-    func chooseAuthenticatedGCS(_ required: Bool) {
-        guard permitMutation(), discoveryTask == nil, !isConnected, !isConnecting, !isBusy else { return }
-        requireAuthenticatedPeer = required
-        if required { reconnect = false }
+    private var canEditTrust: Bool {
+        permitMutation() && discoveryTask == nil && !isConnected && !isConnecting && !isBusy && !isInventoryBusy
+    }
+
+    private func saveTrust(_ policy: GCSTransportTrust) throws {
+        try policy.save(in: stateURL.deletingLastPathComponent())
+        transportTrust = policy
+        requireAuthenticatedPeer = policy.required
+        reconnect = false
+        controlRevision &+= 1
+        pendingAttachmentReconnect = false
+        clearTransportPreview()
+        errorMessage = nil
         persist()
+    }
+
+    private func clearTransportPreview() {
+        inventoryRetries.removeAll()
+        invalidateManualInventories()
+        selectedFileIDs = []; files = []
+        currentBatchID = UUID().uuidString
+        cachedFileCount = 0; destinationPreviewFileCount = nil
+        expectedInventoryUUIDs = []; completedInventoryUUIDs = []; inventoryFailures = [:]; inventoryErrors = []
+        refreshQueueCounts()
+    }
+
+    func chooseAuthenticatedGCS(_ required: Bool) {
+        guard canEditTrust else { return }
+        var policy = transportTrust
+        policy.required = required
+        do { try saveTrust(policy) } catch { errorMessage = error.localizedDescription }
+    }
+
+    func configureTLS(certificate: URL, mqttPort: Int = 1999, httpsPort: Int = 8080) throws {
+        guard canEditTrust else { throw AnalysisError.unavailable("Déconnectez la GCS avant de modifier son autorité.") }
+        var policy = transportTrust
+        policy.required = true
+        policy.endpoint = try GCSTransportTrust.endpoint(certificate: certificate, host: host, mqttPort: mqttPort, httpsPort: httpsPort)
+        try saveTrust(policy)
+    }
+
+    private func transportArguments(for host: String, downloading: Bool = false) throws -> [String] {
+        guard requireAuthenticatedPeer else {
+            return downloading ? ["--port", "1999", "--http-port", "8080"] : ["--port", "1999"]
+        }
+        guard let peer = transportTrust.endpoint else {
+            throw AnalysisError.unavailable("Authentification GCS requise. Choisissez l’autorité TLS pour cet hôte.")
+        }
+        return try peer.arguments(for: host)
     }
 
     func connect() {
         guard permitMutation() else { return }
-        guard !requireAuthenticatedPeer else {
-            errorMessage = "Authentification GCS requise. Cette version du protocole Drotek ne fournit pas de preuve d’identité."
-            return
-        }
+        let transport: [String]
+        do { transport = try transportArguments(for: host) } catch { errorMessage = error.localizedDescription; return }
         pendingAttachmentReconnect = false
         guard discoveryTask == nil || discoveryTask?.isCancelled == true else { return }
         let value = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -790,7 +936,7 @@ final class GCSStore: ObservableObject {
             }
             while !Task.isCancelled {
                 do {
-                    for try await event in self.discoveryEvents(script, value) {
+                    for try await event in self.discoveryEvents(script, ["discover", "--host", value] + transport) {
                         try Task.checkCancellation()
                         switch event.event {
                         case "connection":
@@ -827,7 +973,13 @@ final class GCSStore: ObservableObject {
                                 }
                                 self.persist(); self.runQueue()
                             }
-                        case "error": self.errorMessage = event.message
+                        case "error":
+                            self.errorMessage = event.message
+                            if self.requireAuthenticatedPeer && event.retryable == false {
+                                self.reconnect = false; self.persist()
+                                self.statusMessage = "Connexion TLS refusée."
+                                return
+                            }
                         default: break
                         }
                     }
@@ -1032,14 +1184,17 @@ final class GCSStore: ObservableObject {
             do {
                 let items = try await self.readInventory(uuid: uuid, host: currentHost, destination: destination)
                 if updateDestinationProgress {
-                    self.recordInventory(uuid: uuid)
-                    self.destinationPreviewFileCount = items.count
                     let cached = Set(items.filter(\.isDownloaded).map {
                         GCSTransferSource(uuid: uuid, file: $0, destination: destination).cacheIdentity
                     })
                     try await self.prepareQueueStorage()
                     let repository = self.queueRepository, batch = self.currentBatchID
-                    self.cachedFileCount = try await self.storageIO.perform { try repository?.recordCachedFiles(batchID: batch, identities: cached) ?? 0 }
+                    let cachedCount = try await self.storageIO.perform { try repository?.recordCachedFiles(batchID: batch, identities: cached) ?? 0 }
+                    try Task.checkCancellation()
+                    guard batch == self.currentBatchID, destination == self.downloadDirectory.path else { return }
+                    self.cachedFileCount = cachedCount
+                    self.destinationPreviewFileCount = items.count
+                    self.recordInventory(uuid: uuid)
                     self.persist()
                 }
                 if self.selectedUUID == uuid {
@@ -1079,7 +1234,7 @@ final class GCSStore: ObservableObject {
                 var expectedTotal: Int?
                 var nextPage = 0
                 var pages: [GCSLogFile] = []
-                for try await event in GCSProcessService.events(script: script, arguments: ["inventory", "--host", host, "--port", "1999", "--uuid", uuid, "--destination", destination], writerLibrary: library?.storageDirectory) {
+                for try await event in GCSProcessService.events(script: script, arguments: ["inventory", "--host", host, "--uuid", uuid, "--destination", destination] + (try transportArguments(for: host)), writerLibrary: library?.storageDirectory) {
                     try Task.checkCancellation()
                     if event.event == "error" { retryable = event.retryable ?? true; throw AnalysisError.engine(event.message ?? "Impossible de lister les logs.") }
                     guard event.uuid == uuid else { continue }
@@ -1580,9 +1735,9 @@ final class GCSStore: ObservableObject {
             let reservedBytes = Self.reservedDownloadBytes(for: job, active: transferTasks.keys.compactMap { activeID in
                 queueIDIndex[activeID].map { queue[$0] }
             })
-            let args = ["download", "--host", job.host, "--port", "1999", "--http-port", "8080", "--uuid", job.droneUUID,
+            let args = ["download", "--host", job.host, "--uuid", job.droneUUID,
                         "--remote", job.remotePath, "--size", String(job.size), "--destination", job.destination,
-                        "--reserved-bytes", String(reservedBytes)]
+                        "--reserved-bytes", String(reservedBytes)] + (try transportArguments(for: job.host, downloading: true))
             for try await event in GCSProcessService.events(script: script, arguments: args, writerLibrary: library?.storageDirectory) {
                 try Task.checkCancellation()
                 if event.event == "error" { retryable = event.retryable == true; throw AnalysisError.engine(event.message ?? "Échec de la collecte.") }
@@ -1834,6 +1989,19 @@ final class GCSStore: ObservableObject {
         await persistenceTask?.value
         try await writeState(authorizing: proposed, fleet: registration, duringMaintenance: duringMaintenance)
     }
+    private func configurationSnapshot() -> GCSCollectionState {
+        var state = GCSCollectionState(downloadDirectory: downloadDirectory.path)
+        state.collectionClientID = collectionClientID
+        state.authenticatedCacheScope = requireAuthenticatedPeer ? transportTrust.cacheScope(for: host) : nil
+        state.requireAuthenticatedPeer = requireAuthenticatedPeer
+        state.concurrentDownloads = maxConcurrentDownloads; state.retryLimit = retryLimit
+        state.host = host; state.allowedUUIDs = allowedUUIDs; state.autoImport = autoImport
+        state.reconnect = reconnect; state.queue = []; state.queueStorageVersion = 1
+        state.currentBatchID = currentBatchID; state.cachedFileCount = cachedFileCount; state.queuePaused = isQueuePaused; state.inventoryBusyUntil = inventoryBusyUntil
+        state.destinationPreviewFileCount = destinationPreviewFileCount
+        state.expectedInventoryUUIDs = expectedInventoryUUIDs; state.completedInventoryUUIDs = completedInventoryUUIDs; state.inventoryFailures = inventoryFailures
+        return state
+    }
     private func writeState(authorizing proposed: Set<String>? = nil,
                             fleet registration: GCSFleetObservationState? = nil,
                             duringMaintenance: Bool = false) async throws {
@@ -1842,15 +2010,8 @@ final class GCSStore: ObservableObject {
         }
         let dirty = dirtyTransfers, revision = queueRevision, configuration = configurationRevision
         let generation = storageGeneration
-        var state = GCSCollectionState(downloadDirectory: downloadDirectory.path)
-        state.collectionClientID = collectionClientID
-        state.requireAuthenticatedPeer = requireAuthenticatedPeer
-        state.concurrentDownloads = maxConcurrentDownloads; state.retryLimit = retryLimit
-        state.host = host; state.allowedUUIDs = proposed ?? allowedUUIDs; state.autoImport = autoImport
-        state.reconnect = reconnect; state.queue = []; state.queueStorageVersion = 1
-        state.currentBatchID = currentBatchID; state.cachedFileCount = cachedFileCount; state.queuePaused = isQueuePaused; state.inventoryBusyUntil = inventoryBusyUntil
-        state.destinationPreviewFileCount = destinationPreviewFileCount
-        state.expectedInventoryUUIDs = expectedInventoryUUIDs; state.completedInventoryUUIDs = completedInventoryUUIDs; state.inventoryFailures = inventoryFailures
+        var state = configurationSnapshot()
+        if let proposed { state.allowedUUIDs = proposed }
         if proposed == nil { fleetObservations.record([], authorized: allowedUUIDs) }
         let fleet = registration ?? fleetObservations.pendingState
         let request = GCSStorageIO.Write(state: state, transfers: dirty, legacy: legacyTransfers,
@@ -1958,7 +2119,7 @@ final class GCSStore: ObservableObject {
         guard !isReadOnly, !startupStorageDeferred, library?.isStartupBlocked != true else { return }
         // stopForTermination closes admission before the USB process exits.
         // Persist its final interrupted/completed state after it releases serial.
-        try usb.flushForMaintenance()
+        try await usb.flushForMaintenance()
         guard queueStorageIssue == nil else { return }
         let transfers = Array(transferTasks.values), inventory = inventoryTask, analysis = analysisTask
         await inventory?.value

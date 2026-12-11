@@ -9,7 +9,7 @@ from PyInstaller.utils.hooks import copy_metadata
 
 source = Path(SPECPATH)
 target_arch = os.environ.get("KATALOG_ARCH", platform.machine())
-if target_arch not in ("arm64", "x86_64") or target_arch != platform.machine():
+if target_arch != "arm64" or target_arch != platform.machine():
     raise ValueError("The embedded runtime must be built on its native target architecture")
 parser_tree = ast.parse((source / "modules" / "analyzer.py").read_text())
 parser_version = next(
@@ -42,7 +42,7 @@ app = BUNDLE(
     version=parser_version, bundle_identifier="com.mehdiguiard.katalog.engine",
     info_plist={
         "CFBundleVersion": "1",
-        "LSMinimumSystemVersion": "15.0",
+        "LSMinimumSystemVersion": "27.0",
         "LSBackgroundOnly": True,
     },
 )

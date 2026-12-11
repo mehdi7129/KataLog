@@ -6,7 +6,14 @@ Version publiée : **0.9.0**, build **28**, le **14 novembre 2026**.
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.9.1
+## 0.10.0 · build 30 en préparation
+
+- Cible unique macOS 27.x sur Apple Silicon pour l’app, le moteur, la CI et Sparkle.
+- Restauration GCS avec vérification de l’écriture avant remplacement, conservation des états historiques et reprise depuis une bibliothèque en erreur.
+- Copie USB absente signalée, réassociation ou recollecte avec contrôle du SHA d’origine et conservation du job.
+- Contrôle des octets réellement lus pendant l’import et information sur les volumes qui ne protègent pas le JSON exporté.
+
+## 0.9.1 · candidat historique, non publié
 
 - Distribution native Apple Silicon pour macOS 15 et versions ultérieures.
 - Sauvegarde des copies GCS et USB vérifiées, reprise des files après restauration et reprise locale des analyses USB.

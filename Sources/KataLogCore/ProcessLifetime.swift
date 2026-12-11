@@ -7,6 +7,7 @@ final class ProcessLifetime: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
     private var cancelled = false
+    private var expiredImport = false
     private let grace: TimeInterval
     private let registry: EngineOperationRegistry
 
@@ -16,7 +17,7 @@ final class ProcessLifetime: @unchecked Sendable {
 
     func run(_ process: Process) throws {
         lock.lock(); defer { lock.unlock() }
-        if cancelled { throw CancellationError() }
+        try checkStopReason()
         guard self.process == nil else { throw AnalysisError.engine("Un helper est déjà actif pour cette opération.") }
         try registry.register(self)
         do {
@@ -28,8 +29,18 @@ final class ProcessLifetime: @unchecked Sendable {
         }
     }
 
-    func cancel() {
+    func expireImport() { stop(expired: true) }
+    func cancel() { stop(expired: false) }
+
+    // Called with the ownership lock held.
+    private func checkStopReason() throws {
+        if expiredImport { throw AnalysisError.engine("Durée maximale de l’import atteinte. Importez un sous-dossier à la fois.") }
+        if cancelled { throw CancellationError() }
+    }
+
+    private func stop(expired: Bool) {
         lock.lock()
+        if !cancelled { expiredImport = expired }
         cancelled = true
         let owned = process
         if let owned, owned.isRunning { owned.terminate() }
@@ -44,14 +55,14 @@ final class ProcessLifetime: @unchecked Sendable {
 
     func checkCancellation() throws {
         lock.lock(); defer { lock.unlock() }
-        if cancelled { throw CancellationError() }
+        try checkStopReason()
     }
 
     func finish() throws {
         lock.lock(); defer { lock.unlock() }
         process = nil
         registry.unregister(self)
-        if cancelled { throw CancellationError() }
+        try checkStopReason()
     }
 
     /// Call from the operation's defer so every error path releases its entry.

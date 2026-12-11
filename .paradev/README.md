@@ -1,7 +1,7 @@
 # Workspaces Paradev
 
-`config.json` exécute `setup.sh` à la création du workspace. Prérequis : macOS 15+,
-Xcode / Swift 6 et Python 3.13 (`brew install python@3.13`). Si nécessaire,
+`config.json` exécute `setup.sh` à la création du workspace. Prérequis : macOS 27.x sur Apple Silicon,
+Xcode 27 / Swift 6.4 et Python 3.13 (`brew install python@3.13`). Si nécessaire,
 `KATALOG_SETUP_PYTHON` peut désigner un autre chemin vers Python 3.13.
 
 Le setup crée un `.venv` local, installe NumPy, pyulog et les dépendances USB

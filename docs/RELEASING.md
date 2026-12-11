@@ -1,7 +1,6 @@
 # Distribution macOS hors App Store
 
-Depuis 0.9.1, KataLog est distribué pour **Apple Silicon (arm64)** avec macOS
-**15 minimum**. Le moteur Python est embarqué et le flux Sparkle stable est
+La candidate **0.10.0, build 30** cible exclusivement **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué et le flux Sparkle stable est
 `updates/stable/appcast.xml`. GitHub conserve les versions Intel historiques.
 
 La version **0.9.0, build 28** est publiée le **14 novembre 2026**, après
@@ -23,7 +22,7 @@ La [recette 0.8.8](RELEASE-0.8.8.md) conserve uniquement ses résultats historiq
 3. Contrôler `tools/check-publication.py --include-untracked`, le diff, l’historique,
    les auteurs et les assets. Aucun log réel, identifiant de flotte, secret ou chemin
    personnel ne doit être ajouté aux sources ou aux rapports publics.
-4. Qualifier le commit exact sur des runners Apple Silicon sur macOS 15 et 26. Conserver les
+4. Qualifier le commit exact sur deux instances Apple Silicon distinctes sous macOS 27.x. Conserver les
    rapports, l’architecture effective, la version de macOS et les SHA des archives.
    Une compilation croisée ou une inspection des en-têtes ne qualifie pas le runtime.
 
@@ -87,6 +86,7 @@ conversation, un script ou un workflow. Ne pas soumettre tant que le profil éch
 
 1. Archiver l’app signée avec `ditto -c -k --norsrc --keepParent`, puis soumettre le
    ZIP avec `xcrun notarytool submit ARCHIVE --keychain-profile PROFIL --wait`.
+   Conserver son SHA-256, sa longueur, la réponse Apple et le journal du même UUID.
 2. Exiger **Accepted**. Agrafer les tickets au helper puis à l’app avec `xcrun stapler staple`.
    Vérifier les tickets, `codesign --verify --deep --strict` et Gatekeeper.
 3. Recréer le ZIP final après stapling. Aucune signature Sparkle ni checksum final
@@ -104,7 +104,9 @@ KATALOG_NOTARY_PROFILE=NOM_DU_PROFIL \
 Le DMG porte automatiquement le suffixe de l’architecture de l’app. Ses outils
 Python sont installés avec hashes dans un venv temporaire. Le script construit
 sur un volume local, vérifie la copie montée, signe, notarise, agrafe et valide
-l’image avant de copier ses octets vers la destination. Un DMG existant n’est
+l’image avant de copier ses octets vers la destination. Le reçu conserve les octets et le SHA-256
+soumis à Apple puis ceux de l’image agrafée. Pour une image Developer ID, le
+helper sera exécuté après contrôle de provenance et des tickets dans le smoke final. Un DMG existant n’est
 jamais remplacé. `KATALOG_DMG_PATH` permet un autre chemin.
 
 Aucun attribut FinderInfo n’est ajouté au bundle signé. Cet attribut peut invalider
@@ -136,7 +138,7 @@ Les workflows conservent la preuve de l’exécution native finale séparément.
 
 Le workflow de build sur `main` atteste le ZIP ad hoc et le manifeste de contenu
 Apple Silicon. Récupérer l’archive et le fichier `KataLog-build-content.json` du
-job de packaging macOS 15 au même commit. Contrôler leur attestation avant la
+job de packaging macOS 27 au même commit. Contrôler leur attestation avant la
 signature locale. Garder la clé Developer ID et le profil Apple dans le Trousseau.
 
 Ajouter le manifeste original au draft avec les ZIP et DMG finaux. La qualification
@@ -149,10 +151,39 @@ lecture seule et la disposition de chaque tranche universelle. Le résultat ne
 dépend pas de la manière dont la version locale de `codesign` retire la signature.
 
 Le téléchargement du draft est isolé dans un job dédié. Les tests exécutent les
-binaires sur macOS 15 et 26 Apple Silicon avec `permissions: {}`. Après réussite
+binaires sur deux instances Apple Silicon distinctes sous macOS 27.x avec `permissions: {}`. Après réussite
 des deux smokes, un job sans exécution des binaires atteste les ZIP et DMG finaux
 avec le prédicat de promotion `signed-distribution/v1`. Il conserve le lien avec
-l’attestation du build et les deux reçus natifs.
+l’attestation du build et les deux reçus natifs. Chaque résumé contient la
+version de macOS mesurée sur le runner, son architecture, son UUID de session
+de démarrage, une empreinte d’instance issue de son UUID matériel ou virtuel
+et propre au run, le commit et la tentative. Le contrôle de promotion
+recalcule les tailles et les SHA des deux conteneurs et exige les reçus
+de deux instances distinctes arm64 sous macOS 27.x pour ces octets. Archiver le prédicat signé,
+les fichiers `summary.json` et `native-host.json` au-delà de la rétention CI.
+
+Avant activation, vérifier l’attestation de promotion des deux téléchargements
+avec le dépôt, le workflow, le commit qualifié et le type de prédicat exacts.
+
+```sh
+for fichier in "$ZIP_FINAL" "$DMG_FINAL"; do
+  gh attestation verify "$fichier" --repo mehdi7129/KataLog \
+    --signer-workflow mehdi7129/KataLog/.github/workflows/ci.yml \
+    --signer-digest "$COMMIT_QUALIFIE" --source-digest "$COMMIT_QUALIFIE" \
+    --source-ref refs/heads/main --deny-self-hosted-runners \
+    --predicate-type https://github.com/mehdi7129/KataLog/attestations/signed-distribution/v1 \
+    --format json > "$fichier.promotion.json" || exit 1
+done
+```
+
+Le runner GitHub hébergé est `xcode-27`. Chaque job macOS vérifie l’architecture native, l’absence de Rosetta et la majeure mesurée. La promotion exige des empreintes d’instance distinctes, y compris lorsque les versions mineures sont identiques. [Annonce du runner GitHub](https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/).
+
+Vérifier le fichier XML définitif avec `python3 tools/update-feed.py verify-platform --feed "$FEED_LOCAL" --build 30`. L’entrée du build 30 doit fixer `hardwareRequirements=arm64`, `minimumSystemVersion=27.0` et `maximumSystemVersion=28a0`. Le comparateur de Sparkle 2.10.0 classe cette borne juste avant la version numérique 28 et au-dessus des versions numériques 27.x. Une modification de l’XML impose de signer et vérifier à nouveau le flux.
+
+Essayer la mise à jour Sparkle réelle depuis une copie arm64 de 0.9.0 build
+28 dans une session de test avec une bibliothèque synthétique. Servir le feed
+signé de recette et le ZIP exact de promotion. Consigner le SHA du ZIP reçu,
+le build après relance, les jobs, clients, annotations et SHA des ULogs relus.
 
 Copier également l’app depuis le DMG, éjecter celui-ci et tester l’interface avec
 une bibliothèque synthétique isolée. Vérifier collecte, ajout de plusieurs appareils,

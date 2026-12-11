@@ -35,6 +35,7 @@ MAX_BACKUP_BYTES = 128 * 1024 ** 3
 MAX_ENTRIES = 200_000
 DICTIONARY_NAME = re.compile(r'[a-f0-9]{64}\.json\.xz')
 ACTIVE_JOB_STATES = frozenset(("queued", "retrying", "pending", "waiting", "transferring", "downloading", "verifying", "importing"))
+GCS_ACTIVE_STATES = frozenset(("queued", "retrying", "downloading", "importing"))
 SPACE_RESERVE = 16 * 1024 * 1024
 
 
@@ -78,6 +79,7 @@ def make_database_portable(db):
 
 
 GCS_QUEUE = 'gcs-queue.sqlite'
+MAX_GCS_PAYLOAD_BYTES = 1024 * 1024  # GCSQueueRepository.decode(_:)
 USB_QUEUE = 'usb-collection.json'
 GCS_CONFIGS = ('gcs-collection.json', 'gcs-settings.json')
 JOB_STATES = ACTIVE_JOB_STATES | {'complete', 'downloaded', 'failed', 'stopped', 'interrupted'}
@@ -108,6 +110,13 @@ def validate_job(job, usb):
                  and matches_fields(job.get('log'), {'id': int, 'timeUTC': int, 'size': int}))
         size = job['log']['size'] if valid else 0
         completed = job['bytes'] if valid else 0
+        pending = job.get('pendingRecovery') if valid else None
+        if pending is not None:
+            valid = (matches_fields(pending, {'token': str, 'previousBytes': int}, {'previousPath': str})
+                     and re.fullmatch(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', pending['token'])
+                     and 0 <= pending['previousBytes'] <= size
+                     and (pending.get('previousPath') is None or Path(pending['previousPath']).is_absolute())
+                     and bool(job.get('sha256')) and bool(job.get('localPath')))
     else:
         valid = matches_fields(job, common | {'host': str, 'droneUUID': str, 'remotePath': str,
                                             'size': int, 'completedBytes': int},
@@ -116,7 +125,7 @@ def validate_job(job, usb):
                                            'phaseBytes': int, 'phaseTotal': int})
         size = job['size'] if valid else 0
         completed = job['completedBytes'] if valid else 0
-    if (not valid or not job['id'] or not job['destination'] or job['state'] not in JOB_STATES
+    if (not valid or not job['id'] or not job['destination'] or (usb and job['state'] not in JOB_STATES)
             or not 0 <= completed <= size
             or (job.get('localPath') is not None and not Path(job['localPath']).is_absolute())
             or (job.get('sha256') is not None and not SHA256.fullmatch(job['sha256']))):
@@ -138,6 +147,7 @@ def validate_config(name, value):
                                {'collectionClientID': str, 'currentBatchID': str, 'concurrentDownloads': int,
                                 'retryLimit': int, 'cachedFileCount': int, 'destinationPreviewFileCount': int,
                                 'inventoryBusyUntil': dict, 'inventoryFailures': dict, 'queuePaused': bool, 'requireAuthenticatedPeer': bool,
+                                'authenticatedCacheScope': str,
                                 **{key: list for key in lists}, 'queueStorageVersion': int})
                 or value.get('queueStorageVersion') not in (None, 1)
                 or any(not all(isinstance(item, str) for item in (value.get(key) or [])) for key in lists)
@@ -152,6 +162,12 @@ def validate_config(name, value):
         ids.add(job['id'])
 
 
+def check_gcs_payload_size(raw):
+    size = len(raw.encode('utf-8') if isinstance(raw, str) else raw or b'')
+    if not 0 < size <= MAX_GCS_PAYLOAD_BYTES:
+        raise CorruptLibraryStateError('File GCS incompatible : le payload dépasse la capacité du lecteur natif.')
+
+
 def gcs_rows(db):
     try:
         if db.execute('PRAGMA user_version').fetchone()[0] != 1:
@@ -159,9 +175,11 @@ def gcs_rows(db):
         db.execute('SELECT key,value FROM metadata LIMIT 0')
         db.execute('SELECT batch_id,identity FROM batch_cache LIMIT 0')
         query = ('SELECT position,id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,'
-                 'remote_busy_until,payload FROM transfers ORDER BY position')
+                 'remote_busy_until, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END '
+                 'FROM transfers ORDER BY position')
         seen = set()
-        for position, *fields, raw in db.execute(query):
+        for position, *fields, raw in db.execute(query, (MAX_GCS_PAYLOAD_BYTES,)):
+            check_gcs_payload_size(raw)
             job = json.loads(raw)
             validate_job(job, usb=False)
             if job['id'] in seen:
@@ -172,12 +190,59 @@ def gcs_rows(db):
             due = due + 978307200 if due is not None else None  # Swift Date epoch to Unix.
             if fields[1] == 'interrupted' and job['state'] in ACTIVE_JOB_STATES:
                 # Earlier restores updated SQL alone. They can still be backed up.
-                job['state'] = 'interrupted'
+                if job['state'] in GCS_ACTIVE_STATES:
+                    job['state'] = 'interrupted'
+                else:
+                    # SQL alone was rewritten by an old restore. Swift decodes
+                    # the payload, including unknown strings, as its source.
+                    fields[1] = job['state']
             if [job.get(key) for key in keys] != fields[:-1] or due != fields[-1]:
                 raise CorruptLibraryStateError('Colonnes et payload incompatibles dans la file SQLite GCS.')
             yield position, job
     except (TypeError, sqlite3.DatabaseError) as error:
         raise CorruptLibraryStateError('Schéma de file SQLite GCS incompatible.') from error
+
+
+def validate_gcs_writer(image):
+    """Exercise the v1 native writer on a disposable, standalone database image."""
+    with tempfile.TemporaryDirectory(prefix='.gcs-writer-', dir=image.parent) as folder:
+        probe = Path(folder) / GCS_QUEUE
+        shutil.copyfile(image, probe)
+        with contextlib.closing(sqlite3.connect(probe)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            identifier = uuid.uuid4().hex
+            try:
+                columns = db.execute('PRAGMA table_info(transfers)').fetchall()
+                if [(c[1], c[2].upper()) for c in columns if c[5]] != [('position', 'INTEGER')]:
+                    raise CorruptLibraryStateError('File GCS incompatible : position doit être une clé primaire entière.')
+                keys = ('id', 'state', 'batch_id', 'uuid', 'remote_path', 'destination', 'size',
+                        'completed_bytes', 'remote_busy_until', 'updated_at', 'payload')
+                upsert = ('INSERT INTO transfers(' + ','.join(keys) + ') VALUES(' + ','.join('?' for _ in keys)
+                          + ') ON CONFLICT(id) DO UPDATE SET ' + ','.join(k + '=excluded.' + k for k in keys[1:]))
+                position = None
+                for state in ('queued', 'complete'):
+                    batch = None if state == 'queued' else identifier
+                    deadline = None if state == 'complete' else 1_800_000_000
+                    payload = json.dumps(dict(id=identifier, state=state, batchID=batch, host='localhost',
+                                              droneUUID='112233445566778899AABBCC', remotePath='/probe.ulg',
+                                              destination=folder, size=1, completedBytes=int(state == 'complete'),
+                                              remoteBusyUntil=None if deadline is None else deadline - 978307200)).encode()
+                    db.execute(upsert, (identifier, state, batch, '112233445566778899AABBCC', '/probe.ulg',
+                                       folder, 1, int(state == 'complete'), deadline, time.time(), payload))
+                    row = db.execute('SELECT position,state,payload FROM transfers WHERE id=?', (identifier,)).fetchone()
+                    if not row or type(row[0]) is not int or row[1:] != (state, payload) or position not in (None, row[0]):
+                        raise CorruptLibraryStateError('File GCS incompatible : insertion ou mise à jour du transfert.')
+                    position = row[0]
+                # Explicit conflict targets also check the unique keys, even in an empty queue.
+                for sql in ('INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING',
+                            'INSERT INTO batch_cache(batch_id,identity) VALUES(?,?) ON CONFLICT(batch_id,identity) DO NOTHING'):
+                    db.execute(sql, (identifier, identifier))
+                db.commit()
+            except sqlite3.DatabaseError as error:
+                code = getattr(error, 'sqlite_errorcode', -1) & 0xff
+                if code not in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CONSTRAINT, sqlite3.SQLITE_MISMATCH, sqlite3.SQLITE_SCHEMA):
+                    raise
+                raise CorruptLibraryStateError('File GCS incompatible avec l’écriture native : ' + str(error)) from error
 
 
 def collection_sources(root, sources, *, capture=None):
@@ -566,6 +631,8 @@ def inspect_backup(path, *, _database_files=None):
                                 pass
                     finally:
                         db.close()
+                    if filename == GCS_QUEUE:
+                        validate_gcs_writer(target)
                 elif name.startswith("state/") and filename in CONFIG_NAMES:
                     if entry["sizeBytes"] > MAX_CONFIG_BYTES:
                         raise ValueError("Configuration de sauvegarde trop volumineuse.")
@@ -593,9 +660,17 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
     archived = {source['logID']: source['archivePath'] for source in manifest.get('sources', []) if source.get('archivePath')}
 
     def restore_job(job, size, usb=False):
+        if usb:
+            # A restore creates a new generation. The backup may contain the
+            # verified new ULog; only the original writer owns its work file.
+            pending = job.pop('pendingRecovery', None)
+            if pending and not archived.get(job.get('sha256')) and isinstance(pending, dict):
+                job['localPath'] = pending.get('previousPath')
+                job['bytes'] = pending.get('previousBytes', 0)
+                validate_job(job, usb=True)
         if usb and job['state'] == 'importing' and job.get('localPath') and job.get('sha256'):
             job.setdefault('analysisPending', True)
-        if job['state'] in ACTIVE_JOB_STATES:
+        if job['state'] in (ACTIVE_JOB_STATES if usb else GCS_ACTIVE_STATES):
             job.update(state="interrupted", error="Restauration : attendre une reprise explicite.")
         member = archived.get(job.get('sha256'))
         if job.get('localPath') and member and archived_sizes[member] == size:
@@ -641,8 +716,9 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
             if database.name == GCS_QUEUE:
                 for position, job in gcs_rows(db):
                     restore_job(job, job['size'])
-                    db.execute('UPDATE transfers SET state=?,payload=? WHERE position=?',
-                               (job['state'], json.dumps(job, ensure_ascii=False).encode(), position))
+                    payload = json.dumps(job, ensure_ascii=False, separators=(',', ':')).encode()
+                    check_gcs_payload_size(payload)
+                    db.execute('UPDATE transfers SET state=?,payload=? WHERE position=?', (job['state'], payload, position))
             for table in (() if database.name == GCS_QUEUE else ("jobs", "gcs_jobs", "collection_jobs", "transfers")):
                 if table in tables and "state" in {row[1] for row in db.execute('PRAGMA table_info("' + table + '")')}:
                     states = sorted(ACTIVE_JOB_STATES)
@@ -654,6 +730,8 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
             make_database_portable(db)
         finally:
             db.close()
+        if database.name == GCS_QUEUE:
+            validate_gcs_writer(database)
 
 
 def sync_directory(path):
