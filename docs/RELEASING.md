@@ -157,7 +157,8 @@ des deux smokes, un job sans exécution des binaires atteste les ZIP et DMG fina
 avec le prédicat de promotion `signed-distribution/v1`. Il conserve le lien avec
 l’attestation du build et les deux reçus natifs. Chaque résumé contient la
 version de macOS mesurée sur le runner, son architecture, son UUID de session
-de démarrage, le commit, le run et sa tentative. Le contrôle de promotion
+de démarrage, une empreinte d’instance issue de son UUID matériel ou virtuel
+et propre au run, le commit et la tentative. Le contrôle de promotion
 recalcule les tailles et les SHA des deux conteneurs et exige les reçus
 distincts arm64 macOS 15 et 26 pour ces octets. Archiver le prédicat signé,
 les fichiers `summary.json` et `native-host.json` au-delà de la rétention CI.

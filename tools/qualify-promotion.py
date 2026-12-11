@@ -30,7 +30,7 @@ def promotion(assets, smoke, tag, commit, zip_hash, dmg_hash, run_id, attempt):
             or proof['sha256'] != expected_hashes):
         raise ValueError('Build provenance does not match selected assets.')
     receipts = []
-    boots = set()
+    boots, instances = set(), set()
     for major in ('15', '26'):
         folder = smoke / f'smoke-arm64-macos-{major}'
         receipt = json.loads((folder / 'summary.json').read_text())
@@ -42,13 +42,17 @@ def promotion(assets, smoke, tag, commit, zip_hash, dmg_hash, run_id, attempt):
                 or receipt['runAttempt'] != attempt or receipt['nativeHost'] != host
                 or host['macOS'].split('.')[0] != major or host['rosetta'] is not False
                 or host['architecture'] != 'arm64' or host['pythonArchitecture'] != 'arm64'
+                or host['instanceScope'] != run_id or not re.fullmatch(r'[0-9a-f]{64}', host['instanceSHA256'])
                 or receipt['verifiedBundleManifests'] != dict(zip=manifest_hash, dmg=manifest_hash)):
             raise ValueError(f'Invalid qualification receipt for macOS {major}.')
         for suffix, item in containers.items():
             if receipt[suffix + 'Bytes'] != item['bytes'] or receipt[suffix + 'SHA256'] != item['sha256']:
                 raise ValueError(f'Native receipt does not match final {suffix}.')
         boots.add(UUID(host['bootSessionUUID']))
+        instances.add(host['instanceSHA256'])
         receipts.append(receipt)
+    if len(instances) != 2:
+        raise ValueError('Expected two distinct native runner instances.')
     if len(boots) != 2:
         raise ValueError('Expected two distinct native runner sessions.')
     return dict(build=proof, containers=containers, qualification=receipts)

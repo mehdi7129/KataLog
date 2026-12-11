@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Assert the actual host/process architecture before a native qualification."""
 import argparse
+import hashlib
 import json
+import os
 import platform
+import plistlib
 from pathlib import Path
 import subprocess
 from uuid import UUID
@@ -23,6 +26,13 @@ def main():
     result = dict(architecture=architecture, macOS=version, pythonArchitecture=platform.machine(), rosetta=False)
     boot = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], text=True).strip()
     result['bootSessionUUID'] = str(UUID(boot))
+    # Use the native machine/VM identity. A second boot of the same instance
+    # must not qualify as a second host. Keep its system UUID out of receipts.
+    raw = subprocess.check_output(['/usr/sbin/ioreg', '-a', '-r', '-d', '1', '-c', 'IOPlatformExpertDevice'])
+    platform_id = UUID(plistlib.loads(raw)[0]['IOPlatformUUID'])
+    scope = os.environ.get('GITHUB_RUN_ID') or result['bootSessionUUID']
+    result['instanceScope'] = scope
+    result['instanceSHA256'] = hashlib.sha256(b'KataLog native host v1\x00' + scope.encode() + platform_id.bytes).hexdigest()
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2) + '\n')

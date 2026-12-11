@@ -1,4 +1,5 @@
 """The signed predicate identifies both native jobs and both final containers."""
+from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
@@ -36,7 +37,8 @@ class PromotionTests(unittest.TestCase):
         (self.root / 'provenance.json').write_text(json.dumps(proof))
         for major in ('15', '26'):
             host = dict(architecture='arm64', pythonArchitecture='arm64', macOS=major + '.1',
-                        rosetta=False, bootSessionUUID=str(uuid4()))
+                        rosetta=False, bootSessionUUID=str(uuid4()), instanceScope='20',
+                        instanceSHA256=sha256(('machine-' + major).encode()).hexdigest())
             folder = self.root / ('smoke-arm64-macos-' + major)
             folder.mkdir()
             (folder / 'native-host.json').write_text(json.dumps(host))
@@ -57,6 +59,19 @@ class PromotionTests(unittest.TestCase):
         for file in ('summary.json', 'native-host.json'):
             (second / file).write_bytes((first / file).read_bytes())
         with self.assertRaisesRegex(ValueError, 'macOS 26'):
+            module.promotion(*self.args)
+
+    def test_two_boots_and_system_versions_on_the_same_instance_are_rejected(self):
+        first, second = (self.root / ('smoke-arm64-macos-' + version) for version in ('15', '26'))
+        host = json.loads((second / 'native-host.json').read_text())
+        other = json.loads((first / 'native-host.json').read_text())
+        self.assertNotEqual(host['bootSessionUUID'], other['bootSessionUUID'])
+        host['instanceSHA256'] = other['instanceSHA256']
+        (second / 'native-host.json').write_text(json.dumps(host))
+        receipt = json.loads((second / 'summary.json').read_text())
+        receipt['nativeHost'] = host
+        (second / 'summary.json').write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, 'distinct native runner instances'):
             module.promotion(*self.args)
 
     def test_substituted_product_or_container_or_ci_attempt_is_rejected(self):
