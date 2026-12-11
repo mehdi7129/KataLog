@@ -892,8 +892,10 @@ final class GCSStore: ObservableObject {
         try saveTrust(policy)
     }
 
-    private func transportArguments(for host: String) throws -> [String] {
-        guard requireAuthenticatedPeer else { return ["--port", "1999", "--http-port", "8080"] }
+    private func transportArguments(for host: String, downloading: Bool = false) throws -> [String] {
+        guard requireAuthenticatedPeer else {
+            return downloading ? ["--port", "1999", "--http-port", "8080"] : ["--port", "1999"]
+        }
         guard let peer = transportTrust.endpoint else {
             throw AnalysisError.unavailable("Authentification GCS requise. Choisissez l’autorité TLS pour cet hôte.")
         }
@@ -1735,7 +1737,7 @@ final class GCSStore: ObservableObject {
             })
             let args = ["download", "--host", job.host, "--uuid", job.droneUUID,
                         "--remote", job.remotePath, "--size", String(job.size), "--destination", job.destination,
-                        "--reserved-bytes", String(reservedBytes)] + (try transportArguments(for: job.host))
+                        "--reserved-bytes", String(reservedBytes)] + (try transportArguments(for: job.host, downloading: true))
             for try await event in GCSProcessService.events(script: script, arguments: args, writerLibrary: library?.storageDirectory) {
                 try Task.checkCancellation()
                 if event.event == "error" { retryable = event.retryable == true; throw AnalysisError.engine(event.message ?? "Échec de la collecte.") }
