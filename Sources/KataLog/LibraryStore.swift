@@ -191,6 +191,8 @@ final class LibraryStore: ObservableObject {
         if isStartupBlocked { recoverStartup() } else { reload() }
     }
 
+    func waitForStartupRecovery() async { await startupRecoveryTask?.value }
+
     /// No query, migration or collector write may interpret a partial swap as
     /// an empty library. The existing writer lease is inherited by the helper.
     private func recoverStartup() {

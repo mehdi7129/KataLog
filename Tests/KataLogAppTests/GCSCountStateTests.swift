@@ -25,7 +25,7 @@ final class GCSCountStateTests: XCTestCase {
             return item
         }
         _ = try repository.saveTransfers(jobs)
-        let store = GCSStore(storageDirectory: root)
+        let store = await GCSStore.open(in: root)
         try await store.flushPersistedStateForMaintenance()
         return (store, root)
     }

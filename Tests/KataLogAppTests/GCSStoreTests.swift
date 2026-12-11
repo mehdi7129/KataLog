@@ -867,13 +867,14 @@ else:
     func testReadOnlyLibraryNeverStartsCollectionOrWritesGCSState() async throws {
         var initial = GCSCollectionState(downloadDirectory: "/private/tmp")
         initial.host = "localhost"; initial.allowedUUIDs = [first]; initial.autoImport = false
-        let (store, root) = try fixture(mode: "normal", initialState: initial, configure: false)
+        let (_, root) = try fixture(mode: "normal", initialState: initial, configure: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let writer = LibraryStore(storageDirectory: root)
         let reader = LibraryStore(storageDirectory: root)
         XCTAssertFalse(writer.isReadOnly)
         XCTAssertTrue(reader.isReadOnly)
         let original = try Data(contentsOf: root.appendingPathComponent("gcs-collection.json"))
+        let store = await GCSStore.open(in: root)
         store.attach(library: reader)
         store.connect(); await store.collectAll(); await store.retryFailed()
         store.setAllowed(uuid: second, allowed: true)
@@ -959,7 +960,7 @@ else:
         XCTAssertFalse(FileManager.default.fileExists(atPath: queueURL.path + "-wal"))
         let repository = try GCSQueueRepository(url: queueURL, readOnly: true)
         XCTAssertEqual(try repository.retryableTransfers().count, jobs.count)
-        let store = GCSStore(storageDirectory: target)
+        let store = await GCSStore.open(in: target)
         XCTAssertTrue(store.isQueuePaused)
         XCTAssertFalse(store.isConnected)
         await store.retryFailed()

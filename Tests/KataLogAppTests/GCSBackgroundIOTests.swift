@@ -38,7 +38,7 @@ final class GCSBackgroundIOTests: XCTestCase {
         try await store.finishTermination()
     }
 
-    func testFirstInteractionWithFiftyThousandPersistedGCSAndUSBJobs() throws {
+    func testFirstInteractionWithFiftyThousandPersistedGCSAndUSBJobs() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("katalog-first-interaction-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -66,16 +66,32 @@ final class GCSBackgroundIOTests: XCTestCase {
             state.queuePaused = true; state.reconnect = false
             try JSONEncoder().encode(state).write(to: directory.appendingPathComponent("gcs-settings.json"))
             let start = clock.systemUptime
-            let store = GCSStore(storageDirectory: directory)
+            var previous = start, firstPulse: TimeInterval?, maximumGap: TimeInterval = 0
+            let heartbeat = Task { @MainActor in
+                while !Task.isCancelled {
+                    let now = clock.systemUptime
+                    if firstPulse == nil { firstPulse = now - start }
+                    maximumGap = max(maximumGap, now - previous)
+                    previous = now
+                    do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+                }
+            }
+            let store = await GCSStore.open(in: directory)
             let retryable = store.retryableCount
-            let elapsed = (clock.systemUptime - start) * 1000
+            let ready = clock.systemUptime
+            maximumGap = max(maximumGap, ready - previous)
+            heartbeat.cancel(); await heartbeat.value
+            let elapsed = (ready - start) * 1000
+            XCTAssertLessThan(maximumGap, 0.5, "Opening an existing collection must keep the UI actor responsive.")
+            XCTAssertLessThan(firstPulse ?? (ready - start), 0.5)
+            XCTAssertTrue(store.countsAreCurrent)
             XCTAssertEqual(retryable, pending)
             XCTAssertTrue(store.isQueuePaused)
             XCTAssertFalse(store.isConnected)
             XCTAssertEqual(store.queue.count, pending + min(count - pending, 200))
             XCTAssertEqual(store.batchProgress.totalCount, count)
             if pending > 0 { XCTAssertEqual(store.queue.first?.remotePath, "/fs/microsd/log/0.ulg") }
-            print("GCS_FIRST_INTERACTION jobs=\(count) pending=\(pending) retained=\(store.queue.count) readMs=\(elapsed)")
+            print("GCS_FIRST_INTERACTION jobs=\(count) pending=\(pending) retained=\(store.queue.count) readyMs=\(elapsed) firstPulseMs=\((firstPulse ?? (ready - start)) * 1000) heartbeatMaxMs=\(maximumGap * 1000)")
         }
         let device = try JSONDecoder().decode(USBLogDevice.self, from: Data("""
             {"identity":"uid:0000000000000001","systemID":1,"componentID":1,"label":"Synthetic"}
