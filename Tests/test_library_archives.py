@@ -117,9 +117,10 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(set(result['logs'][0]['sourcePaths']), {str(self.original), calls[0]})
 
     def test_archive_import_reads_the_descriptor_admitted_by_scan(self):
-        with patch.object(archives, 'open_ulog', create=True, side_effect=AssertionError('unexpected second source open')), \
-             patch.object(archives.shutil, 'copyfile', side_effect=AssertionError('unexpected pathname copy')):
+        with patch.object(archives.shutil, 'copyfile', side_effect=AssertionError('unexpected pathname copy')), \
+             patch.object(archives, 'open_ulog', wraps=archives.open_ulog) as opened:
             result = analyzer.scan(self.source, self.library / 'fresh.sqlite', archive_destination=self.destination)
+        self.assertNotIn(self.original, [call.args[1] for call in opened.call_args_list])
         self.assertEqual(result['importStats']['archiveCompleted'], 1)
         self.assertEqual((self.destination / (self.log['id'] + '.ulg')).read_bytes(), self.contents)
 

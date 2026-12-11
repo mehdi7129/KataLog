@@ -12,7 +12,6 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import stat
 import tempfile
 import uuid
 
@@ -35,6 +34,18 @@ def identities(values):
     return list(dict.fromkeys(values))
 
 
+def verified_ulog_digest(path, expected_size=None):
+    budget = analyzer.MAX_IMPORT_FILE_BYTES
+    if expected_size is not None:
+        budget = min(budget, expected_size)
+    with open_ulog(path.parent, path, budget) as (stream, before):
+        if expected_size is not None and before.st_size != expected_size:
+            raise ValueError('La taille de la copie ne correspond pas à la source préparée.')
+        identity = analyzer.digest_file(path, admitted=stream)
+        verify_ulog(path.parent, path, stream.stream, before)
+        return identity, before
+
+
 def verified_archive_copy(source, target, identity, expected_signature=None, on_temporary=None, *, admitted=None):
     """Publish a verified byte copy without overwriting any existing archive.
 
@@ -44,10 +55,9 @@ def verified_archive_copy(source, target, identity, expected_signature=None, on_
     identity = identities([identity])[0]
     source, target = Path(source), Path(target)
     if target.exists() or target.is_symlink():
-        if target.is_symlink() or not target.is_file() or digest(target) != identity:
+        size = expected_signature[0] if expected_signature is not None else None
+        if verified_ulog_digest(target, size)[0] != identity:
             raise ValueError('Une archive existe avec un contenu différent ; elle est conservée.')
-        if expected_signature is not None and target.stat().st_size != expected_signature[0]:
-            raise ValueError('La taille de l’archive ne correspond pas à la source préparée.')
         return True
     source = source.absolute()
     context = nullcontext(admitted) if admitted is not None else open_ulog(source.parent, source, analyzer.MAX_IMPORT_FILE_BYTES)
@@ -67,7 +77,7 @@ def verified_archive_copy(source, target, identity, expected_signature=None, on_
                 output.flush()
                 os.fsync(output.fileno())
             verify_ulog(source.parent, source, stream.stream, before)
-            if temporary.stat().st_size != before.st_size or digest(temporary) != identity:
+            if verified_ulog_digest(temporary, before.st_size)[0] != identity:
                 raise ValueError('La copie ne correspond plus au SHA du log.')
             os.link(temporary, target)
             return False
@@ -113,8 +123,8 @@ def archive_copy_prepared(library, destination, source, identity, signature, ori
 
 def link(db, identity, path):
     path = Path(path).resolve()
-    before = path.stat()
-    if not stat.S_ISREG(before.st_mode) or digest(path) != identity or analyzer.stat_signature(path.stat()) != analyzer.stat_signature(before):
+    actual, before = verified_ulog_digest(path)
+    if actual != identity:
         raise ValueError('Le fichier ne correspond pas au SHA attendu ou a changé pendant la vérification.')
     db.execute('INSERT OR IGNORE INTO sources VALUES(?,?)', (identity, str(path)))
     db.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)', (str(path), *analyzer.stat_signature(before), identity))
