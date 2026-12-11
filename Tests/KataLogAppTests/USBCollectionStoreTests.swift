@@ -407,6 +407,43 @@ raise SystemExit(1)
         XCTAssertTrue((flight.clientID ?? "").isEmpty)
     }
 
+    func testReassociatedExternalCopySurvivesFullBackupBeforeCanonicalImport() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try await inventory(f.store)
+        let (original, _, engine, source, bytes) = try await verifiedCheckpoint(f)
+        let destination = f.root.appendingPathComponent("original-destination", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        var job = USBLogTransfer(device: original.device, log: original.log, destination: destination.path, clientID: original.clientID)
+        job.state = "interrupted"; job.sha256 = original.sha256; job.analysisPending = true; job.bytes = 3
+        job.localPath = destination.appendingPathComponent("missing.ulg").path
+        var state = USBCollectionState(); state.queue = [job]
+        try JSONEncoder().encode(state).write(to: f.root.appendingPathComponent("usb-collection.json"))
+        let store = USBCollectionStore(stateDirectory: f.root)
+        // This analyzer refuses every scan before creating a canonical row.
+        store.attach(library: f.library, destination: { destination }, autoImport: { false })
+        await store.analyzeCopy(id: job.id, at: source)
+        await store.waitUntilIdle()
+        XCTAssertEqual(store.queue[0].state, "failed")
+        XCTAssertEqual(store.queue[0].analysisPending, true)
+        try FileManager.default.removeItem(at: source)
+        let archive = f.root.appendingPathComponent("recovered.zip")
+        _ = try await LibraryStorageService.backup(library: f.root, destination: archive, includeULog: true, engine: engine)
+        let target = f.root.appendingPathComponent("fresh", isDirectory: true)
+        _ = try await LibraryStorageService.restore(archive: archive, library: target, engine: engine)
+        let reopened = USBCollectionStore(stateDirectory: target)
+        let restored = try XCTUnwrap(reopened.queue.first)
+        XCTAssertEqual(reopened.queue.count, 1); XCTAssertEqual(restored.id, job.id)
+        XCTAssertEqual(restored.clientID, job.clientID); XCTAssertEqual(restored.destination, destination.path)
+        XCTAssertEqual(restored.device.identity, job.device.identity)
+        XCTAssertEqual(restored.analysisPending, true); XCTAssertEqual(restored.sha256, job.sha256)
+        let copied = URL(fileURLWithPath: try XCTUnwrap(restored.localPath))
+        XCTAssertEqual(copied.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path,
+                       target.resolvingSymlinksInPath().path)
+        XCTAssertTrue(copied.deletingLastPathComponent().lastPathComponent.hasPrefix("restored-ulogs-"))
+        XCTAssertEqual(try Data(contentsOf: copied), bytes)
+    }
+
     func testReselectingPendingLogPrioritizesItsExistingJobAndKeepsPause() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

@@ -207,21 +207,44 @@ final class USBCollectionStore: ObservableObject {
         guard !isBusy, !mutationsBlocked, let job = queue.first(where: { $0.id == id }),
               job.state == "downloaded" || job.analysisPending == true else { return }
         let originalGeneration = generation
-        let copy = await USBLocalCopy.inspect(job, path: url?.path)
-        guard !Task.isCancelled, !isBusy, !mutationsBlocked, generation == originalGeneration,
-              let index = queue.firstIndex(where: { $0.id == id }),
-              queue[index].state == job.state, queue[index].sha256 == job.sha256,
-              queue[index].localPath == job.localPath else { return }
-        guard copy == .verified else {
-            errorMessage = "Copie USB indisponible ou différente du SHA historique."
-            return
+        let directory = stateURL.deletingLastPathComponent()
+        isBusy = true
+        task = Task {
+            var queued = false
+            defer {
+                task = nil; isBusy = false
+                if queued { runQueue(selectedID: id) }
+            }
+            var recovered: URL?
+            do {
+                if let url {
+                    recovered = try await USBLocalCopy.recover(job, from: url, in: directory)
+                } else if await USBLocalCopy.inspect(job) != .verified {
+                    throw AnalysisError.engine("Copie USB indisponible ou différente du SHA historique.")
+                }
+                try Task.checkCancellation()
+                guard !mutationsBlocked, generation == originalGeneration,
+                      let index = queue.firstIndex(where: { $0.id == id }) else { throw CancellationError() }
+                let prior = queue[index]
+                if let recovered { queue[index].localPath = recovered.path }
+                queue[index].bytes = job.log.size
+                queue[index].analysisPending = true
+                queue[index].state = "queued"
+                queue[index].error = nil
+                queued = persist()
+                if !queued {
+                    queue[index] = prior
+                    throw AnalysisError.engine(errorMessage ?? "Échec de l’enregistrement de la copie USB.")
+                }
+            } catch {
+                if let recovered {
+                    try? FileManager.default.removeItem(at: recovered)
+                    _ = rmdir(recovered.deletingLastPathComponent().path)
+                }
+                errorMessage = error.localizedDescription
+            }
         }
-        if let url { queue[index].localPath = url.path }
-        queue[index].analysisPending = true
-        queue[index].state = "queued"
-        queue[index].error = nil
-        guard persist() else { return }
-        runQueue(selectedID: id)
+        await task?.value
     }
 
     private func runQueue(selectedID: String? = nil) {
@@ -263,6 +286,8 @@ final class USBCollectionStore: ObservableObject {
                         queue[index].state = "downloading"
                         queue[index].bytes = 0
                         guard persist() else { return }
+                    } else {
+                        queue[index].bytes = job.log.size
                     }
                 }
                 if needsDownload {
