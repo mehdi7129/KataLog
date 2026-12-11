@@ -5,6 +5,7 @@ import json
 import platform
 from pathlib import Path
 import subprocess
+from uuid import UUID
 
 
 def main():
@@ -20,6 +21,8 @@ def main():
             or translated.stdout.strip() == '1' or (args.major and version.split('.')[0] != args.major)):
         raise SystemExit('Runner natif / architecture / version macOS incorrects ; Rosetta ne qualifie pas cette recette.')
     result = dict(architecture=architecture, macOS=version, pythonArchitecture=platform.machine(), rosetta=False)
+    boot = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], text=True).strip()
+    result['bootSessionUUID'] = str(UUID(boot))
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2) + '\n')

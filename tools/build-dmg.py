@@ -22,6 +22,7 @@ _verify_spec.loader.exec_module(distribution)
 
 
 def notarize(path, profile):
+    submitted = {'bytes': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
     result = subprocess.run(['/usr/bin/xcrun', 'notarytool', 'submit', str(path),
                              '--keychain-profile', profile, '--wait', '--output-format', 'json'],
                             check=True, capture_output=True, text=True)
@@ -30,7 +31,7 @@ def notarize(path, profile):
         raise RuntimeError('Notarisation non acceptée : ' + str(submission.get('id', '')))
     subprocess.run(['/usr/bin/xcrun', 'stapler', 'staple', str(path)], check=True)
     subprocess.run(['/usr/bin/xcrun', 'stapler', 'validate', str(path)], check=True)
-    return {'id': submission['id'], 'status': submission['status']}
+    return {'id': submission['id'], 'status': submission['status'], 'submitted': submitted}
 
 
 def build(app, output, identity, profile=None, skip_runtime=False):
@@ -108,10 +109,12 @@ def _build_local(app, output, identity, profile=None, skip_runtime=False):
             raise ValueError('Le raccourci Applications est invalide.')
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(copied)], check=True)
         helper = copied / 'Contents/Helpers/KataLogEngine.app/Contents/MacOS/KataLogEngine'
-        if policy['runtimeExecuted']:
+        if policy['runtimeExecuted'] and identity == '-':
             subprocess.run([str(helper), '--katalog-runtime-info'], check=True, stdout=subprocess.DEVNULL)
     result = {'version': info['CFBundleShortVersionString'], 'build': info['CFBundleVersion'],
               'architecture': policy['architecture'], 'runtimeExecution': verification.report['runtimeExecution'], 'notarization': None}
+    if policy['runtimeExecuted'] and identity != '-':
+        result['runtimeExecution'] = 'deferred-to-signed-qualification'
     if profile:
         result['notarization'] = notarize(output, profile)
     result['sha256'] = hashlib.sha256(output.read_bytes()).hexdigest()

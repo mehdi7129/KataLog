@@ -78,6 +78,20 @@ def bundle_files(root):
             for path in root.rglob('*') if path.is_symlink() or path.is_file()}
 
 
+def verify_extracted_bundles(archive_app, image_app, manifest):
+    digest = sha256(manifest)
+    verified = {}
+    for origin, app in (('zip', archive_app), ('dmg', image_app)):
+        try:
+            verify_bundle_content(app, manifest)
+        except ValueError as error:
+            raise ValueError(f'{origin}: {error}') from error
+        verified[origin] = digest
+    if bundle_files(archive_app) != bundle_files(image_app):
+        raise ValueError('ZIP and DMG contain different app bundle bytes or symlinks.')
+    return verified
+
+
 def checked_source_commit(source_root, expected):
     top = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], cwd=source_root, text=True).strip()
     if Path(top).resolve() != Path(source_root).resolve():
@@ -265,7 +279,8 @@ def main():
     source_root = args.source_root.resolve()
     commit = checked_source_commit(source_root, args.commit)
     harness_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    run([sys.executable, ROOT / 'tools/check-native-host.py', '--architecture', args.architecture])
+    native_host = json.loads(subprocess.check_output([
+        sys.executable, ROOT / 'tools/check-native-host.py', '--architecture', args.architecture]))
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='katalog-signed-qualification-', dir='/private/tmp') as temporary:
         work = Path(temporary)
@@ -278,16 +293,16 @@ def main():
             run(['/usr/bin/ditto', '--norsrc', mount / 'KataLog.app', installed / 'KataLog.app'])
         # Execute the installed copy only after the DMG has been ejected.
         app = installed / 'KataLog.app'
-        if bundle_files(app) != bundle_files(extracted / 'KataLog.app'):
-            raise SystemExit('ZIP and DMG contain different app bundle bytes or symlinks.')
+        verified_bundles = verify_extracted_bundles(extracted / 'KataLog.app', app, manifest)
         source_proof = validate_candidate_bundle(app, args.architecture, args.release_tag, source_root)
-        verify_bundle_content(app, manifest)
         run([sys.executable, ROOT / 'tools/verify-distribution.py', '--app', app, '--dmg', dmg,
              '--require-notarized', '--report', output / 'distribution.json'])
         run([sys.executable, ROOT / 'tools/verify-usb-runtime.py', '--app', app, '--report', output / 'usb-runtime.json',
              '--bench-python', sys.executable])
         app_proof = app_launch_smoke(app, output)
-        receipt = dict(passed=True, commit=commit, harnessCommit=harness_commit,
+        receipt = dict(passed=True, nativeHost=native_host, verifiedBundleManifests=verified_bundles,
+                       runID=os.environ.get('GITHUB_RUN_ID'), runAttempt=os.environ.get('GITHUB_RUN_ATTEMPT'),
+                       zipBytes=archive.stat().st_size, dmgBytes=dmg.stat().st_size, commit=commit, harnessCommit=harness_commit,
                        architecture=args.architecture, releaseTag=args.release_tag,
                        zipSHA256=args.zip_sha256, dmgSHA256=args.dmg_sha256, nativeExecution=True,
                        copiedFromDMGAndEjected=True, bundleSource=source_proof, appLaunch=app_proof,

@@ -225,6 +225,34 @@ class ReleaseCandidateTests(unittest.TestCase):
             release.app_launch_smoke(self.app, output, timeout=3, ready_observation=.1)
         self.assertFalse((output / 'app-launch.json').exists())
 
+    def test_extracted_zip_rejects_execute_bit_loss_on_either_binary(self):
+        from bundle_provenance import bundle_content
+        executables = ('Contents/MacOS/KataLog',
+                       'Contents/Helpers/KataLogEngine.app/Contents/MacOS/KataLogEngine')
+        for relative in executables:
+            path = self.app / relative
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'executable fixture')
+            path.chmod(0o755)
+        (self.resource / 'link').symlink_to('usb_collect.py')
+        manifest = self.root / release.BUILD_CONTENT
+        manifest.write_text(json.dumps(bundle_content(self.app)))
+        archive = self.root / 'fixture.zip'
+        extracted = self.root / 'extracted'
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--keepParent', self.app, archive], check=True)
+        subprocess.run(['/usr/bin/ditto', '-x', '-k', archive, extracted], check=True)
+        zip_app = extracted / self.app.name
+        self.assertEqual(release.verify_extracted_bundles(zip_app, self.app, manifest),
+                         dict(zip=release.sha256(manifest), dmg=release.sha256(manifest)))
+        for relative in executables:
+            with self.subTest(executable=relative):
+                path = zip_app / relative
+                path.chmod(0o655)
+                self.assertEqual(release.bundle_files(zip_app), release.bundle_files(self.app))
+                with self.assertRaisesRegex(ValueError, 'zip:.*' + relative):
+                    release.verify_extracted_bundles(zip_app, self.app, manifest)
+                path.chmod(0o755)
+
     def test_zip_dmg_comparison_keeps_symlink_target_and_content_identity(self):
         second = self.root / 'second'; second.mkdir()
         (second / 'same').write_text('bytes')

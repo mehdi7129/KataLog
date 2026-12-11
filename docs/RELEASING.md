@@ -87,6 +87,7 @@ conversation, un script ou un workflow. Ne pas soumettre tant que le profil éch
 
 1. Archiver l’app signée avec `ditto -c -k --norsrc --keepParent`, puis soumettre le
    ZIP avec `xcrun notarytool submit ARCHIVE --keychain-profile PROFIL --wait`.
+   Conserver son SHA-256, sa longueur, la réponse Apple et le journal du même UUID.
 2. Exiger **Accepted**. Agrafer les tickets au helper puis à l’app avec `xcrun stapler staple`.
    Vérifier les tickets, `codesign --verify --deep --strict` et Gatekeeper.
 3. Recréer le ZIP final après stapling. Aucune signature Sparkle ni checksum final
@@ -104,7 +105,9 @@ KATALOG_NOTARY_PROFILE=NOM_DU_PROFIL \
 Le DMG porte automatiquement le suffixe de l’architecture de l’app. Ses outils
 Python sont installés avec hashes dans un venv temporaire. Le script construit
 sur un volume local, vérifie la copie montée, signe, notarise, agrafe et valide
-l’image avant de copier ses octets vers la destination. Un DMG existant n’est
+l’image avant de copier ses octets vers la destination. Le reçu conserve les octets et le SHA-256
+soumis à Apple puis ceux de l’image agrafée. Pour une image Developer ID, le
+helper sera exécuté après contrôle de provenance et des tickets dans le smoke final. Un DMG existant n’est
 jamais remplacé. `KATALOG_DMG_PATH` permet un autre chemin.
 
 Aucun attribut FinderInfo n’est ajouté au bundle signé. Cet attribut peut invalider
@@ -152,7 +155,31 @@ Le téléchargement du draft est isolé dans un job dédié. Les tests exécuten
 binaires sur macOS 15 et 26 Apple Silicon avec `permissions: {}`. Après réussite
 des deux smokes, un job sans exécution des binaires atteste les ZIP et DMG finaux
 avec le prédicat de promotion `signed-distribution/v1`. Il conserve le lien avec
-l’attestation du build et les deux reçus natifs.
+l’attestation du build et les deux reçus natifs. Chaque résumé contient la
+version de macOS mesurée sur le runner, son architecture, son UUID de session
+de démarrage, le commit, le run et sa tentative. Le contrôle de promotion
+recalcule les tailles et les SHA des deux conteneurs et exige les reçus
+distincts arm64 macOS 15 et 26 pour ces octets. Archiver le prédicat signé,
+les fichiers `summary.json` et `native-host.json` au-delà de la rétention CI.
+
+Avant activation, vérifier l’attestation de promotion des deux téléchargements
+avec le dépôt, le workflow, le commit qualifié et le type de prédicat exacts.
+
+```sh
+for fichier in "$ZIP_FINAL" "$DMG_FINAL"; do
+  gh attestation verify "$fichier" --repo mehdi7129/KataLog \
+    --signer-workflow mehdi7129/KataLog/.github/workflows/ci.yml \
+    --signer-digest "$COMMIT_QUALIFIE" --source-digest "$COMMIT_QUALIFIE" \
+    --source-ref refs/heads/main --deny-self-hosted-runners \
+    --predicate-type https://github.com/mehdi7129/KataLog/attestations/signed-distribution/v1 \
+    --format json > "$fichier.promotion.json" || exit 1
+done
+```
+
+Essayer la mise à jour Sparkle réelle depuis une copie arm64 de 0.9.0 build
+28 dans une session de test avec une bibliothèque synthétique. Servir le feed
+signé de recette et le ZIP exact de promotion. Consigner le SHA du ZIP reçu,
+le build après relance, les jobs, clients, annotations et SHA des ULogs relus.
 
 Copier également l’app depuis le DMG, éjecter celui-ci et tester l’interface avec
 une bibliothèque synthétique isolée. Vérifier collecte, ajout de plusieurs appareils,

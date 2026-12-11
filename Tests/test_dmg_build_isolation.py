@@ -58,6 +58,44 @@ class DMGBuildIsolationTests(unittest.TestCase):
             self.assertEqual(result['runtimeExecution'], 'skipped-cross-architecture')
             self.assertFalse(any('--katalog-runtime-info' in call.args[0] for call in command.call_args_list))
 
+    def test_signed_build_defers_native_execution_and_records_notary_input(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mounted = root / 'mounted'
+            app = mounted / 'KataLog.app'
+            info = dict(KatalogBundledEngineRequired=True, KatalogArchitecture=platform.machine(),
+                        CFBundleShortVersionString='0.9.1', CFBundleVersion='29')
+            manifest = app / builder.distribution.HELPER_MANIFEST
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({'architecture': platform.machine()}))
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+            (mounted / 'Applications').symlink_to('/Applications')
+            output = root / 'fixture.dmg'
+
+            @contextmanager
+            def mount(*args, **kwargs):
+                yield mounted
+
+            def command(args, **kwargs):
+                self.assertNotIn('--katalog-runtime-info', args)
+                if 'notarytool' in args:
+                    return subprocess.CompletedProcess(args, 0, stdout='{"status":"Accepted","id":"fixture"}')
+                if 'staple' in args:
+                    output.write_bytes(b'agrafage')
+                return subprocess.CompletedProcess(args, 0, stdout=b'')
+
+            def image(destination, name, settings):
+                Path(destination).write_bytes(b'image')
+
+            with patch.object(builder.dmg_mount, 'readonly_mount', side_effect=mount), \
+                 patch.object(builder.dmgbuild, 'build_dmg', create=True, side_effect=image), \
+                 patch.object(builder.subprocess, 'run', side_effect=command):
+                result = builder._build_local(app, output, 'fixture identity', 'fixture profile')
+            self.assertEqual(result['runtimeExecution'], 'deferred-to-signed-qualification')
+            self.assertEqual(result['notarization']['submitted'],
+                             dict(bytes=5, sha256=hashlib.sha256(b'image').hexdigest()))
+            self.assertEqual(result['sha256'], hashlib.sha256(b'agrafage').hexdigest())
+
     def test_local_build_retries_busy_mount_after_running_its_copied_helper(self):
         with tempfile.TemporaryDirectory(prefix="katalog-build-mount-fixture-") as temporary:
             app = Path(temporary) / "KataLog.app"
