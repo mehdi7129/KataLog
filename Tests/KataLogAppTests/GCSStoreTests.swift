@@ -1291,6 +1291,28 @@ else:
         try await store.finishTermination()
     }
 
+    func testFailedCacheWriteKeepsPreviewUnknownOnDisk() async throws {
+        let (store, root, partial) = try await partialCacheFixture()
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("gcs-queue.sqlite").path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let failure = "CREATE TRIGGER reject_cache BEFORE INSERT ON batch_cache BEGIN SELECT RAISE(ABORT, 'fixture write error'); END"
+        XCTAssertEqual(sqlite3_exec(connection, failure, nil, nil, nil), SQLITE_OK)
+        try await store.setDownloadDirectory(partial)
+        try await waitUntil { !store.isBusy && !store.inventoryErrors.isEmpty }
+        try await store.waitForPersistence()
+        let settings = try destinationSettings(root)
+        XCTAssertNil(settings.destinationPreviewFileCount)
+        XCTAssertEqual(settings.cachedFileCount, 0)
+        XCTAssertEqual(settings.downloadDirectory, partial.path)
+        let reopened = GCSStore(storageDirectory: root)
+        XCTAssertNil(reopened.destinationPreviewFileCount)
+        XCTAssertTrue(reopened.hasIncompleteInventory)
+        XCTAssertEqual(reopened.collectionFraction, 0)
+        XCTAssertFalse(reopened.batchStatusMessage.lowercased().contains("à jour"))
+        try await store.finishTermination()
+    }
+
     func testUnchangedOrUnsavedDestinationKeepsCompletedProgress() async throws {
         let (store, root) = try fixture(mode: "normal")
         let originalDestination = store.downloadDirectory

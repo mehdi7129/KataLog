@@ -1032,14 +1032,17 @@ final class GCSStore: ObservableObject {
             do {
                 let items = try await self.readInventory(uuid: uuid, host: currentHost, destination: destination)
                 if updateDestinationProgress {
-                    self.recordInventory(uuid: uuid)
-                    self.destinationPreviewFileCount = items.count
                     let cached = Set(items.filter(\.isDownloaded).map {
                         GCSTransferSource(uuid: uuid, file: $0, destination: destination).cacheIdentity
                     })
                     try await self.prepareQueueStorage()
                     let repository = self.queueRepository, batch = self.currentBatchID
-                    self.cachedFileCount = try await self.storageIO.perform { try repository?.recordCachedFiles(batchID: batch, identities: cached) ?? 0 }
+                    let cachedCount = try await self.storageIO.perform { try repository?.recordCachedFiles(batchID: batch, identities: cached) ?? 0 }
+                    try Task.checkCancellation()
+                    guard batch == self.currentBatchID, destination == self.downloadDirectory.path else { return }
+                    self.cachedFileCount = cachedCount
+                    self.destinationPreviewFileCount = items.count
+                    self.recordInventory(uuid: uuid)
                     self.persist()
                 }
                 if self.selectedUUID == uuid {
