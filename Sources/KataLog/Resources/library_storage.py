@@ -110,6 +110,13 @@ def validate_job(job, usb):
                  and matches_fields(job.get('log'), {'id': int, 'timeUTC': int, 'size': int}))
         size = job['log']['size'] if valid else 0
         completed = job['bytes'] if valid else 0
+        pending = job.get('pendingRecovery') if valid else None
+        if pending is not None:
+            valid = (matches_fields(pending, {'token': str, 'previousBytes': int}, {'previousPath': str})
+                     and re.fullmatch(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', pending['token'])
+                     and 0 <= pending['previousBytes'] <= size
+                     and (pending.get('previousPath') is None or Path(pending['previousPath']).is_absolute())
+                     and bool(job.get('sha256')) and bool(job.get('localPath')))
     else:
         valid = matches_fields(job, common | {'host': str, 'droneUUID': str, 'remotePath': str,
                                             'size': int, 'completedBytes': int},
@@ -652,6 +659,14 @@ def prepare_restored_state(staging, manifest, root, archive_directory):
     archived = {source['logID']: source['archivePath'] for source in manifest.get('sources', []) if source.get('archivePath')}
 
     def restore_job(job, size, usb=False):
+        if usb:
+            # A restore creates a new generation. The backup may contain the
+            # verified new ULog; only the original writer owns its work file.
+            pending = job.pop('pendingRecovery', None)
+            if pending and not archived.get(job.get('sha256')) and isinstance(pending, dict):
+                job['localPath'] = pending.get('previousPath')
+                job['bytes'] = pending.get('previousBytes', 0)
+                validate_job(job, usb=True)
         if usb and job['state'] == 'importing' and job.get('localPath') and job.get('sha256'):
             job.setdefault('analysisPending', True)
         if job['state'] in (ACTIVE_JOB_STATES if usb else GCS_ACTIVE_STATES):

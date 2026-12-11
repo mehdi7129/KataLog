@@ -335,6 +335,35 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(restored['log'], job['log'])
         self.assertEqual(restored['destination'], job['destination'])
 
+    def test_usb_recovery_token_remains_owned_by_original_generation(self):
+        token = '00000000-1111-2222-3333-444444444444'
+        directory = self.library / ('restored-ulogs-' + token.replace('-', ''))
+        directory.mkdir()
+        blob = b'ULog synthetic recovered'
+        import hashlib
+        digest = hashlib.sha256(blob).hexdigest()
+        copy = directory / (digest + '.ulg')
+        copy.write_bytes(blob)
+        old_path = str(self.root / 'missing.ulg')
+        job = dict(id='test', state='interrupted', bytes=len(blob), destination=str(self.root / 'usb'),
+                   clientID='Beta', localPath=str(copy), sha256=digest, analysisPending=True,
+                   pendingRecovery=dict(token=token, previousPath=old_path, previousBytes=3),
+                   device=dict(identity='uid:0123456789ABCDEF', systemID=1, componentID=1, label='B'),
+                   log=dict(id=7, timeUTC=1700000000, size=len(blob)))
+        (self.library / 'usb-collection.json').write_text(json.dumps({'schemaVersion': 1, 'queue': [job]}))
+        for included in (True, False):
+            target = self.root / ('fresh-' + str(included))
+            storage.backup(self.library, self.destination, include_ulog=included)
+            storage.restore(self.destination, target)
+            row = json.loads((target / 'usb-collection.json').read_bytes())['queue'][0]
+            self.assertNotIn('pendingRecovery', row)
+            if included:
+                self.assertTrue(Path(row['localPath']).is_relative_to(target))
+                self.assertEqual(Path(row['localPath']).read_bytes(), blob)
+            else:
+                self.assertEqual((row['localPath'], row['bytes']), (old_path, 3))
+            self.assertEqual(copy.read_bytes(), blob)
+
     def test_backup_inspects_same_verified_capture_without_second_database_copy(self):
         original = storage.shutil.copyfileobj
         def refuse_archive_database_extraction(source, destination, *args, **kwargs):

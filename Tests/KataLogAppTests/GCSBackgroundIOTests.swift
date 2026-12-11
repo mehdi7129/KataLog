@@ -104,13 +104,27 @@ final class GCSBackgroundIOTests: XCTestCase {
         let usbURL = root.appendingPathComponent("usb-collection.json")
         try JSONEncoder().encode(usb).write(to: usbURL)
         let usbStart = clock.systemUptime
-        let usbStore = USBCollectionStore(stateDirectory: root)
+        var lastPulse = usbStart, largestGap = 0.0, pulses = 0
+        let heartbeat = Task { @MainActor in
+            while !Task.isCancelled {
+                let now = clock.systemUptime
+                largestGap = max(largestGap, now - lastPulse)
+                lastPulse = now; pulses += 1
+                do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+            }
+        }
+        let usbStore = await GCSStore.open(in: root).usb
         XCTAssertEqual(usbStore.pendingCount, count)
         XCTAssertTrue(usbStore.isPaused)
         let usbMilliseconds = (clock.systemUptime - usbStart) * 1000
         let writeStart = clock.systemUptime
-        try usbStore.reconcileClientAttributions(validIDs: ["retained"])
-        let writeMilliseconds = (clock.systemUptime - writeStart) * 1000
+        try await usbStore.reconcileClientAttributions(validIDs: ["retained"])
+        let end = clock.systemUptime
+        let writeMilliseconds = (end - writeStart) * 1000
+        largestGap = max(largestGap, end - lastPulse)
+        heartbeat.cancel(); await heartbeat.value
+        XCTAssertGreaterThan(pulses, 1)
+        XCTAssertLessThan(largestGap, 0.5, "USB decoding and publication must leave the UI responsive.")
         let reread = try JSONDecoder().decode(USBCollectionState.self, from: Data(contentsOf: usbURL))
         XCTAssertEqual(reread.queue.count, count)
         XCTAssertTrue(reread.queue.dropLast().allSatisfy { $0.clientID == "" })
@@ -118,7 +132,7 @@ final class GCSBackgroundIOTests: XCTestCase {
         let reopened = USBCollectionStore(stateDirectory: root)
         XCTAssertEqual(reopened.queue.map(\.id), usb.queue.map(\.id))
         XCTAssertEqual(reopened.queue.map(\.clientID), reread.queue.map(\.clientID))
-        print("COLLECTION_FIRST_INTERACTION jobs=\(count) usbReadMs=\(usbMilliseconds) usbWriteMs=\(writeMilliseconds)")
+        print("COLLECTION_FIRST_INTERACTION jobs=\(count) usbReadMs=\(usbMilliseconds) usbWriteMs=\(writeMilliseconds) heartbeatMaxMs=\(largestGap * 1000)")
     }
 
     func testLargeQueueStopPersistsWithoutBlockingMainActorAndReopensStopped() async throws {

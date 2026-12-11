@@ -36,6 +36,17 @@ public struct USBLogTransfer: Codable, Identifiable, Sendable {
     public var error: String?
     /// A verified copy still needs analysis, even after unplugging the device.
     public var analysisPending: Bool?
+    public struct PendingRecovery: Codable, Sendable {
+        public let token: UUID
+        public let previousPath: String?
+        public let previousBytes: Int64
+        public init(_ job: USBLogTransfer) {
+            token = UUID()
+            previousPath = job.localPath
+            previousBytes = job.bytes
+        }
+    }
+    public var pendingRecovery: PendingRecovery?
     public init(device: USBLogDevice, log: USBLogEntry, destination: String, clientID: String? = nil) {
         self.device = device; self.log = log; self.destination = destination; self.clientID = clientID
     }
@@ -61,12 +72,13 @@ public enum USBLocalCopy: Sendable {
 
     /// Keep a re-associated ULog in the library's existing managed recovery
     /// layout. Full backups can include this file before analysis is committed.
-    public static func recover(_ job: USBLogTransfer, from source: URL, in library: URL) async throws -> URL {
+    public static func recoveryFile(for job: USBLogTransfer, in library: URL) throws -> URL {
+        guard let recovery = job.pendingRecovery else { throw AnalysisError.engine("Transaction USB absente.") }
         guard let hash = job.sha256, hash.utf8.count == 64,
               hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw AnalysisError.engine("Empreinte historique USB invalide.")
         }
-        let token = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        let token = recovery.token.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         // The storage helper anchors managed sources to Path(library).resolve().
         // Persist the same physical root when the caller used /var or an alias.
         guard let physicalRoot = realpath(library.path, nil) else {
@@ -75,9 +87,14 @@ public enum USBLocalCopy: Sendable {
         defer { free(physicalRoot) }
         let root = URL(fileURLWithPath: String(cString: physicalRoot), isDirectory: true)
         let directory = root.appendingPathComponent("restored-ulogs-" + token, isDirectory: true)
+        return directory.appendingPathComponent(hash + ".ulg")
+    }
+
+    public static func recover(_ job: USBLogTransfer, from source: URL, in library: URL) async throws -> URL {
+        let file = try recoveryFile(for: job, in: library)
+        let directory = file.deletingLastPathComponent()
         guard mkdir(directory.path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let temporary = directory.appendingPathComponent("receiving.part")
-        let file = directory.appendingPathComponent(hash + ".ulg")
         do {
             let fd = Darwin.open(temporary.path, O_EXCL | O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -97,6 +114,40 @@ public enum USBLocalCopy: Sendable {
             _ = rmdir(directory.path)
             throw error
         }
+    }
+
+    /// Only inspect the random directory reserved in this generation's durable
+    /// job checkpoint. Published files from other transactions are never swept.
+    public static func reconcile(_ job: USBLogTransfer, in library: URL) async throws -> URL? {
+        let file = try recoveryFile(for: job, in: library)
+        guard job.localPath == file.path else { throw AnalysisError.engine("Chemin de récupération USB incohérent.") }
+        let directory = file.deletingLastPathComponent()
+        var info = stat()
+        guard lstat(directory.path, &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw AnalysisError.engine("Dossier de récupération USB invalide.") }
+        if lstat(file.path, &info) == 0 {
+            guard try verify(job, path: file.path) == .verified else {
+                throw AnalysisError.engine("Copie de récupération USB modifiée.")
+            }
+            return file
+        }
+        guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let part = directory.appendingPathComponent("receiving.part")
+        if lstat(part.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG else { throw AnalysisError.engine("Fichier de travail USB invalide.") }
+            if try verify(job, path: part.path) == .verified {
+                guard renamex_np(part.path, file.path, UInt32(RENAME_EXCL)) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                return file
+            }
+            guard unlink(part.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } else if errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        _ = rmdir(directory.path)
+        return nil
     }
 
     private static func verify(_ job: USBLogTransfer, path: String?, writingTo writer: FileHandle? = nil) throws -> Self {

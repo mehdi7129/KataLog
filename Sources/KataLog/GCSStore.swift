@@ -52,7 +52,7 @@ final class GCSStore: ObservableObject {
     private var knownAnalysisHashes: Set<String> = []
     lazy var usb = USBCollectionStore(stateDirectory: stateURL.deletingLastPathComponent())
     private var usbObservation: AnyCancellable?
-    var isCollectionBusy: Bool { isBusy || usb.isBusy }
+    var isCollectionBusy: Bool { isBusy || usb.isBusy || usb.pendingWrites > 0 }
     var isInventoryBusy: Bool { inventoryTask != nil }
     private let stateURL: URL
     private let legacyStateURL: URL
@@ -559,7 +559,7 @@ final class GCSStore: ObservableObject {
             try LibraryStore.removeConfigurationFiles(in: directory, names: names)
         }
         try await loadRestoredCollectionState()
-        try usb.reloadAfterRestore()
+        try await usb.reloadAfterRestore()
         collectionClientID = nil; isQueuePaused = false
         errorMessage = nil; statusMessage = nil; configurationDirty = true
     }
@@ -648,9 +648,9 @@ final class GCSStore: ObservableObject {
 
     private func removeClientAttribution(_ id: String) async throws {
         guard !isCollectionBusy else { throw AnalysisError.engine("Arrêtez la collecte avant de supprimer ce client.") }
-        try usb.removeClientAttribution(id)
         isReconcilingClients = true
         defer { isReconcilingClients = false }
+        try await usb.removeClientAttribution(id)
         await persistenceTask?.value
         if let repository = queueRepository {
             try await storageIO.perform { try repository.removeClientAttribution(id) }
@@ -671,9 +671,9 @@ final class GCSStore: ObservableObject {
             throw AnalysisError.engine("Arrêtez la collecte et attendez la fin de la maintenance avant de recharger les clients.")
         }
         if let queueStorageIssue { throw AnalysisError.engine(queueStorageIssue) }
-        try usb.reconcileClientAttributions(validIDs: validIDs)
         isReconcilingClients = true
         defer { isReconcilingClients = false }
+        try await usb.reconcileClientAttributions(validIDs: validIDs)
         await persistenceTask?.value
         if !repositoryWritable { try await writeState(duringMaintenance: true) }
         if let repository = queueRepository {
@@ -701,7 +701,7 @@ final class GCSStore: ObservableObject {
     @discardableResult
     func flushPersistedStateForMaintenance(preservingIncompatibleQueue: Bool = false) async throws -> URL? {
         guard !isCollectionBusy else { throw AnalysisError.unavailable("Arrêtez la collecte avant l’opération de stockage.") }
-        try usb.flushForMaintenance()
+        try await usb.flushForMaintenance()
         let previousTransition = isStorageTransitioning
         isStorageTransitioning = true
         defer { if !previousTransition { finishStorageTransition() } }
@@ -765,10 +765,10 @@ final class GCSStore: ObservableObject {
             queue = []; rebuildQueueIndexes(); legacyTransfers = []; dirtyTransferIDs = []; configurationDirty = false
             queueStorageIssue = "La file de collecte restaurée ne peut pas être lue : \(error.localizedDescription) Reconnectez après avoir restauré une sauvegarde valide ou corrigé les fichiers."
             errorMessage = queueStorageIssue
-            try? usb.reloadAfterRestore()
+            try? await usb.reloadAfterRestore()
             throw error
         }
-        try usb.reloadAfterRestore()
+        try await usb.reloadAfterRestore()
     }
 
     private func loadRestoredCollectionState() async throws {
@@ -2057,7 +2057,7 @@ final class GCSStore: ObservableObject {
         guard !isReadOnly, !startupStorageDeferred, library?.isStartupBlocked != true else { return }
         // stopForTermination closes admission before the USB process exits.
         // Persist its final interrupted/completed state after it releases serial.
-        try usb.flushForMaintenance()
+        try await usb.flushForMaintenance()
         guard queueStorageIssue == nil else { return }
         let transfers = Array(transferTasks.values), inventory = inventoryTask, analysis = analysisTask
         await inventory?.value

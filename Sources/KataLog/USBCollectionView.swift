@@ -33,7 +33,7 @@ struct USBCollectionView: View {
                             Text("\(store.logs.count) logs · \(store.selection.count) sélectionné(s)").font(.subheadline)
                             Spacer()
                             Button("Tout sélectionner") { store.selection = Set(store.logs.map(\.id)) }.disabled(store.isReadingInventory || store.mutationsBlocked)
-                            Button("Ajouter à la file") { store.enqueueSelected() }.disabled(!store.canAdd)
+                            Button("Ajouter à la file") { Task { await store.enqueueSelected() } }.disabled(!store.canAdd)
                         }
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 8) {
@@ -56,7 +56,7 @@ struct USBCollectionView: View {
                 }
                 HStack {
                     Button(store.isPaused ? (store.hasCurrentInventory ? "Reprendre cet appareil" : "Reprendre l’analyse") : "Pause après ce fichier") {
-                        if store.isPaused { store.resume() } else { store.pause() }
+                        if store.isPaused { Task { await store.resume() } } else { store.pause() }
                     }.disabled(store.mutationsBlocked || (store.isPaused && !store.canResume))
                     Button("Arrêter") { store.stop() }.disabled(!store.isBusy)
                     Spacer()
