@@ -206,16 +206,16 @@ filtres du rapport HTML.
 3. Les appareils explicitement armés, hors ligne ou sans UUID valide sont exclus.
    Pour choisir les fichiers d’un drone, ouvrir directement **Voir les logs**,
    puis **Ajouter à la file**. Les contrôles d’identité restent appliqués.
-4. **Analyser après collecte**, activé par défaut, ajoute les fichiers vérifiés à
-   la bibliothèque existante. Chaque travail garde le client destinataire choisi
-   à sa création, même si la sélection change ensuite. Les doublons déjà analysés
-   conservent leur attribution. Le cache et l’import évitent les copies inutiles.
+4. L’option **Analyser après collecte**, activée par défaut, ajoute les fichiers
+   vérifiés de 1 Gio ou moins à la bibliothèque existante. Les fichiers plus
+   grands restent dans le dossier de collecte. Chaque demande conserve le client
+   choisi à sa création. Les doublons déjà analysés gardent leur attribution.
 
-La barre **Progression globale** suit le lot courant : octets, fichiers vérifiés,
-attentes et erreurs. Le réglage permet **1 à 4 drones distincts** en parallèle,
+La barre **Progression globale** affiche les octets reçus, les fichiers vérifiés,
+les attentes et les erreurs. Le réglage permet **1 à 4 drones distincts** en parallèle,
 avec **2 par défaut** et **1 fichier à la fois par UUID**. La progression et le
-débit distinguent les trajets Drone → GCS et GCS → Mac. Les fichiers déjà vérifiés sont
-reconnus lors de l’inventaire et exclus des nouveaux téléchargements.
+débit distinguent les trajets Drone → GCS, GCS → Mac et Drone → Mac en direct.
+L’inventaire reconnaît les fichiers vérifiés et les exclut des nouveaux téléchargements.
 Depuis 0.8.1, l’analyse utilise un worker séparé ; un transfert
 vérifié libère son slot réseau immédiatement. La file d’analyse reste bornée. Les résultats et limites mesurés figurent dans
 [la validation des performances](PERFORMANCE-MAP-NAVIGATION.md).
@@ -232,12 +232,20 @@ sont pas réessayées automatiquement. **Relancer** reprend les fichiers arrêt�
 interrompus ou en échec.
 
 **Mettre en pause** laisse finir les fichiers actifs. **Arrêter** interrompt
-immédiatement la collecte sur le Mac et conserve les fichiers déjà vérifiés.
-La copie déjà demandée à la GCS peut continuer : aucune commande d’arrêt distant
-n’a été confirmée. Une fin de session reçue libère le drone ; à défaut, une reprise
-peut être tentée après temporisation. L’expiration du délai client de 300 à
-3 600 secondes ne prouve pas que la GCS a arrêté le transfert.
-Les originaux restent sur les cartes SD.
+la collecte sur le Mac. La GCS peut terminer un transfert déjà lancé. Le délai
+initial de 300 à 3 600 secondes peut être prolongé si la copie progresse.
+
+Dans la 0.10.0, **Vider la file** apparaît dans **Progression globale** quand
+il reste des demandes à retirer. Une fois les opérations locales terminées,
+confirmer pour retirer les demandes en attente, arrêtées ou en échec de tous
+les drones. Les copies complètes et partielles restent sur le Mac.
+
+Si un log est encore en cours d’écriture, la 0.10.0 vérifie à nouveau sa taille
+après 15 secondes et conserve la même demande. Si la GCS interrompt une longue
+copie, voir le [téléchargement direct avec reprise](GCS-COLLECTION.md#téléchargement-direct-des-logs-px4).
+Ce mode exige un drone compatible, désarmé et accessible depuis un réseau local
+de confiance. Les originaux restent sur les cartes SD.
+
 Par défaut les copies se trouvent dans `~/Library/Application Support/KataLog/Collected Logs/`,
 rangées par UUID et répertoire distant ; le bouton **Changer** permet un autre dossier.
 Ce choix est conservé au redémarrage. Un dossier absent ou inaccessible bloque la

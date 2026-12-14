@@ -8,23 +8,29 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**macOS 27.x uniquement · Apple Silicon · GPL-3.0-only**
+**0.10.0 en préparation · macOS 27.x · Apple Silicon · GPL-3.0-only**
 
-[**Télécharger KataLog**](https://github.com/mehdi7129/KataLog/releases/latest) ·
+[**Télécharger la version stable**](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
+Cette branche ajoute la [reprise des grands logs](#reprendre-un-grand-log)
+et la possibilité de [vider la file de téléchargement](#vider-la-file-de-téléchargement).
+Ces fonctions seront disponibles à partir de la **0.10.0**.
+
 ## Installer
 
-La branche actuelle prépare **0.10.0 (build 30)** pour macOS 27.x. La [0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) reste disponible pour les Mac de sa génération.
+| Version | Mac compatible | Disponibilité |
+| --- | --- | --- |
+| 0.9.0 · build 28 | Apple Silicon ou Intel, macOS 15 ou ultérieur | [Version stable](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
+| 0.10.0 · build 30 | Apple Silicon, macOS 27.x uniquement | En préparation sur cette branche |
 
-Téléchargez `KataLog-VERSION-macOS-arm64.dmg` depuis la
-[dernière release](https://github.com/mehdi7129/KataLog/releases/latest).
+Dans les [téléchargements de la version stable](https://github.com/mehdi7129/KataLog/releases/latest),
+choisissez le DMG **arm64** pour Apple Silicon ou **x86_64** pour Intel.
 
-Ouvrez le DMG, glissez **KataLog.app** dans **Applications**, éjectez le disque,
-puis lancez l’app. Les distributions stables sont signées Developer ID et
-notarisées par Apple. Le moteur Python est embarqué : aucun outil de développement
-ni installation de Python n’est nécessaire. Cette version fonctionne nativement sur Apple Silicon.
+Quittez KataLog, ouvrez le DMG, glissez **KataLog.app** dans **Applications**,
+éjectez le disque, puis lancez l’app. Les distributions stables sont signées
+Developer ID et notarisées par Apple. Le moteur Python est inclus.
 
 La première ouverture crée une bibliothèque vide. Remplacer l’app lors d’une mise
 à jour conserve les analyses, clients, notes, favoris et réglages existants.
@@ -50,24 +56,58 @@ son client destinataire et son dossier. Vous pouvez choisir un autre client
 pour les demandes suivantes pendant le transfert en cours.
 
 Les transferts peuvent avancer sur plusieurs drones, avec un fichier à la fois
-par drone. **Mettre en pause** termine les fichiers actifs ; **Arrêter** interrompt
-la collecte locale. Une fois la collecte arrêtée, **Vider la file** retire les
-demandes en attente ou en échec après confirmation. Les fichiers restent sur le Mac.
+par drone. Le protocole Drotek historique utilise MQTT et HTTP sur un réseau
+local de confiance. Si la GCS ou la passerelle prend en charge TLS, activez
+**Exiger une GCS authentifiée**, choisissez son autorité de certification et
+renseignez son nom et ses ports. KataLog vérifie le certificat pour MQTT et HTTPS.
 
-Si le log grandit, KataLog vérifie de nouveau sa taille après 15 secondes.
-Si la GCS coupe une longue copie, ouvrez **Voir les logs**, activez
-**Téléchargement direct**, saisissez l’IPv4 privée du drone désarmé et cliquez
-sur **En direct**. La première lecture directe repart de la carte du drone.
-Les lectures directes interrompues reprennent au dernier bloc conservé.
-Au-delà de 64 Mio, KataLog relit le fichier pour comparer chaque octet.
+#### Reprendre un grand log
 
-Ce mode utilise MAVFTP sans chiffrement sur un réseau de confiance. Il exige
-un drone compatible et reste indisponible avec une GCS authentifiée.
-KataLog accepte jusqu’à 8 Gio via la GCS et moins de 4 Gio en direct.
-L’analyse automatique accepte les fichiers jusqu’à 1 Gio. Les copies plus
-grandes restent disponibles dans le dossier de collecte.
+**Si le drone enregistre encore**, la taille affichée peut augmenter. KataLog
+met à jour la demande et vérifie de nouveau la taille après 15 secondes.
+Laissez cette demande dans la file. Si le fichier a disparu ou si sa taille a diminué,
+cliquez sur **Actualiser** dans **Voir les logs**.
 
-Le protocole Drotek historique utilise MQTT et HTTP sur le réseau local. Pour une GCS ou passerelle équipée de TLS, activez **Exiger une GCS authentifiée**, sélectionnez son autorité de certification et renseignez son nom et ses ports. L’app vérifie le certificat de l’hôte pour la connexion MQTT et le transfert HTTPS. Une GCS équipée du seul protocole historique requiert le mode compatible sur un réseau de confiance.
+**Si la GCS interrompt la copie** (par exemple avec le code 2), vous pouvez
+lire le fichier directement sur la carte du drone depuis le Mac.
+
+1. Dans **Collecte GCS**, connectez la GCS et ouvrez **Voir les logs** sur
+   le drone PX4 compatible et désarmé.
+2. Activez **Téléchargement direct**. Saisissez l’IPv4 privée du **drone**,
+   sans numéro de port.
+3. Cliquez sur **En direct** en face du fichier. Pour plusieurs logs, cochez-les
+   et choisissez **Ajouter à la file**. Si la file est en pause, cliquez sur
+   **Reprendre**.
+
+Le passage de la GCS au mode direct lance une nouvelle copie depuis la carte.
+Si la liaison directe se coupe, KataLog reprend au dernier bloc enregistré.
+Au-delà de 64 Mio, la première moitié de la progression du fichier indique
+la copie et la seconde la comparaison octet par octet avec le drone.
+Cette vérification peut aussi reprendre après une coupure. Après un redémarrage
+de KataLog, ressaisissez l’adresse du drone pour reprendre en direct.
+
+Le mode direct utilise MAVFTP sans chiffrement sur TCP 5760. Réservez-le à un
+réseau local de confiance. Si vous activez **Exiger une GCS authentifiée**,
+KataLog masque le mode direct. **Tout collecter** continue de passer par la GCS.
+
+| Opération | Limite par fichier |
+| --- | --- |
+| Téléchargement via la GCS | 8 Gio |
+| Téléchargement direct par le réseau | 4 Gio moins un octet |
+| Analyse dans KataLog | 1 Gio |
+
+Les fichiers vérifiés de plus de 1 Gio restent dans le dossier de collecte.
+
+#### Vider la file de téléchargement
+
+Dans **Collecte GCS**, cliquez sur **Arrêter** si une collecte est en cours.
+Attendez la fin des opérations locales, puis choisissez **Vider la file** dans
+**Progression globale** et confirmez. Cela retire les demandes en attente,
+arrêtées ou en échec pour **tous les drones**. Les fichiers vérifiés et les
+copies partielles restent sur le Mac. Les originaux restent sur les drones.
+
+Pour reprendre plus tard les mêmes demandes, utilisez **Mettre en pause**.
+Les transferts actifs se terminent. **Reprendre** relance la file.
 
 [Collecte réseau, reprise et limites](docs/GCS-COLLECTION.md)
 
