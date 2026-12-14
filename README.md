@@ -51,7 +51,21 @@ pour les demandes suivantes pendant le transfert en cours.
 
 Les transferts peuvent avancer sur plusieurs drones, avec un fichier à la fois
 par drone. **Mettre en pause** termine les fichiers actifs ; **Arrêter** interrompt
-la collecte locale. Les fichiers vérifiés peuvent être analysés automatiquement.
+la collecte locale. Une fois la collecte arrêtée, **Vider la file** retire les
+demandes en attente ou en échec après confirmation. Les fichiers restent sur le Mac.
+
+Si le log grandit, KataLog vérifie de nouveau sa taille après 15 secondes.
+Si la GCS coupe une longue copie, ouvrez **Voir les logs**, activez
+**Téléchargement direct**, saisissez l’IPv4 privée du drone désarmé et cliquez
+sur **En direct**. La première lecture directe repart de la carte du drone.
+Les lectures directes interrompues reprennent au dernier bloc conservé.
+Au-delà de 64 Mio, KataLog relit le fichier pour comparer chaque octet.
+
+Ce mode utilise MAVFTP sans chiffrement sur un réseau de confiance. Il exige
+un drone compatible et reste indisponible avec une GCS authentifiée.
+KataLog accepte jusqu’à 8 Gio via la GCS et moins de 4 Gio en direct.
+L’analyse automatique accepte les fichiers jusqu’à 1 Gio. Les copies plus
+grandes restent disponibles dans le dossier de collecte.
 
 Le protocole Drotek historique utilise MQTT et HTTP sur le réseau local. Pour une GCS ou passerelle équipée de TLS, activez **Exiger une GCS authentifiée**, sélectionnez son autorité de certification et renseignez son nom et ses ports. L’app vérifie le certificat de l’hôte pour la connexion MQTT et le transfert HTTPS. Une GCS équipée du seul protocole historique requiert le mode compatible sur un réseau de confiance.
 
@@ -128,7 +142,8 @@ manuellement l’app avec le DMG correspondant à votre Mac.
 
 La bibliothèque et ses classements sont stockés sur le Mac. KataLog lit les ULogs
 sources sans les modifier et ne pilote pas les appareils. La collecte contacte
-la GCS configurée ou le port USB choisi. Apple Maps et la recherche d’adresses
+la GCS configurée, le drone choisi en mode direct ou le port USB indiqué.
+Apple Maps et la recherche d’adresses
 utilisent le réseau ; les mises à jour sont hébergées sur GitHub.
 
 Un rapport peut contenir identifiants, positions GPS, chemins et notes. Le mode

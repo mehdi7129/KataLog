@@ -2,6 +2,18 @@ import XCTest
 @testable import KataLogCore
 
 final class GCSTransferRatesTests: XCTestCase {
+    func testReadbackDoesNotCountThePreviouslyReceivedBytes() {
+        var rates = GCSTransferRates()
+        rates.record(id: "a", phase: "direct", bytes: 100, now: 1)
+        rates.record(id: "a", phase: "direct", bytes: 800, now: 2)
+        XCTAssertEqual(rates.bytesPerSecond(phase: "direct", now: 2), 700)
+        rates.record(id: "a", phase: "verification", bytes: 300, now: 3)
+        XCTAssertNil(rates.bytesPerSecond(phase: "verification", now: 3))
+        XCTAssertNil(rates.bytesPerSecond(phase: "direct", now: 3))
+        rates.record(id: "a", phase: "verification", bytes: 500, now: 5)
+        XCTAssertEqual(rates.bytesPerSecond(phase: "verification", now: 5), 100)
+    }
+
     func testAggregatesWorkersWithoutMixingTransportsOrCachedOffsets() throws {
         var rates = GCSTransferRates()
         rates.record(id: "a", phase: "http", bytes: 1_000_000, now: 10)

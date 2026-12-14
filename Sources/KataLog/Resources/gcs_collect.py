@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Drotek 3.7.2 log collection. Python stdlib, JSONL on stdout.
+"""Read-only Drotek 3.7.2 log collection. JSONL on stdout.
 
 The only permitted MQTT publications list or copy logs; no flight commands.
 The GCS protocol has no request ID: callers must serialize operations per drone
@@ -31,6 +31,7 @@ from urllib.parse import quote
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid as uuid_module
+import zlib
 
 
 PREFIX = "swarm_manager/"
@@ -38,6 +39,9 @@ LOG_ROOT = "/fs/microsd/log"
 MAGIC = b"ULog\x01\x12\x35"
 MAX_PACKET = 8 * 1024 * 1024
 MAX_LOG_BYTES = 8 * 1024 * 1024 * 1024
+# With no offset for a remote CRC, one long synchronous read can monopolize
+# the vehicle's FTP service. Use resumable readback above this size instead.
+DIRECT_CRC_MAX_BYTES = 64 * 1024 * 1024
 MAX_FILES = 100_000
 MAX_DIRECTORIES = 4096
 MAX_DEPTH = 8
@@ -69,6 +73,14 @@ class CollectionError(Exception):
 
 class Cancelled(CollectionError):
     pass
+
+
+class LogGrowing(CollectionError):
+    """A listing changed. The caller must schedule a new independent size check."""
+
+    def __init__(self, identity, remote, actual):
+        super().__init__("La taille du log augmente. Nouvelle vérification après stabilisation.")
+        self.identity, self.remote, self.actual = identity, remote, actual
 
 
 class CloudFileUnavailable(CollectionError):
@@ -286,6 +298,23 @@ def mqtt_packet(kind, body):
             return bytes(header) + body
 
 
+class TransferBudget:
+    """Bound stalls and the total duration even when the peer trickles bytes."""
+
+    def __init__(self, window, expected, rate):
+        self.start = time.monotonic()
+        self.window, self.rate = window, rate
+        self.deadline = self.start + window
+        self.limit = self.start + max(window, expected / rate)
+
+    def advance(self, received):
+        # Only useful file bytes earn extra time. Repeated progress messages,
+        # buffered HTTP framing and unrelated MQTT traffic earn nothing.
+        self.deadline = min(self.limit, self.start + self.window + received / self.rate,
+                            time.monotonic() + self.window)
+        return self.deadline
+
+
 class MQTT:
     """A small MQTT 3.1.1 QoS 0 client with bounded, incremental framing."""
 
@@ -406,7 +435,7 @@ class MQTT:
             remote_path(data["path"], file=(topic == "get_downlad_path"))
         self.send(0x30, mqtt_string(PREFIX + topic) + json.dumps(data, allow_nan=False).encode())
 
-    def messages(self, seconds):
+    def messages(self, seconds, *, budget=None):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             try:
@@ -436,6 +465,8 @@ class MQTT:
                 continue
             if isinstance(data, dict):
                 yield topic[len(PREFIX):], data
+                if budget is not None:
+                    deadline = budget.deadline
 
 
 def staging_path(value, identity, remote):
@@ -580,6 +611,7 @@ def inventory(host, port, identity, destination=None, report=None):
             source = {"uuid": identity, "path": item["path"], "size": item["size"]}
             if peer := TLS_PEER.get():
                 source["tlsPeer"] = peer.proof
+            target = target_for_revision(target, source)
             record = cache_record(target, source)
             item["isDownloaded"] = record is not None
             if record is not None:
@@ -619,11 +651,19 @@ def emit_inventory_pages(identity, files):
     emit("inventory_finished", uuid=identity, inventoryID=inventory_id, totalFiles=len(files), pageCount=page_index)
 
 
+def check_log_size(identity, remote, expected, actual):
+    if actual is None:
+        raise CollectionError("Log absent du dossier distant. Actualisez l’inventaire.")
+    if file_size(actual) > expected:
+        raise LogGrowing(identity, remote, actual)
+    if actual < expected:
+        raise CollectionError("La taille du log a diminué. Vérifiez le fichier et actualisez l’inventaire.")
+
+
 def verify_remote_size(host, port, identity, remote, expected):
     _, files = list_directory(host, port, identity, str(PurePosixPath(remote).parent))
     actual = next((item["size"] for item in files if item["path"] == remote), None)
-    if actual != expected:
-        raise CollectionError("La taille du log a changé ou le fichier a disparu ; actualiser l’inventaire.")
+    check_log_size(identity, remote, expected, actual)
 
 
 def validate_destination(destination):
@@ -698,6 +738,25 @@ def record_matches_source(record, source):
             and re.fullmatch(r"[a-f0-9]{64}", record["sha256"]) is not None)
 
 
+def target_for_revision(target, source):
+    """Keep an earlier verified recording if the same remote log grew later."""
+    metadata = require_local_data(target, missing_ok=True)
+    if metadata is not None:
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size >= source["size"]:
+            return target
+        # A different length alone is not proof that we own the old file.
+        if cache_record(target, dict(source, size=metadata.st_size)) is None:
+            return target
+    revision = target.with_name(f'{target.stem} ({source["size"]} octets){target.suffix}')
+    if metadata is None and not revision.exists():
+        return target
+    if revision.is_symlink():
+        raise CollectionError("La nouvelle version du log ne peut pas être un lien symbolique.")
+    if metadata is None and cache_record(revision, source) is None:
+        return target
+    return revision
+
+
 def same_file_identity(path, transaction):
     if path.is_symlink():
         return False
@@ -746,7 +805,7 @@ def recover_pending_commit(target, source):
         if (not same_file_identity(candidate, transaction) or candidate.stat().st_size != source["size"]
                 or hash_file(candidate) != record["sha256"]):
             raise CollectionError("Le fichier ne correspond pas à la finalisation interrompue ; il est conservé.")
-        remove_committed_http_resume(target, record)
+        remove_committed_resume(target, record)
         if candidate == part:
             require_local_data(part)
             require_local_data(pending)
@@ -798,8 +857,29 @@ def partial_digest(path, size):
         return prefix_digest(stream, size)
 
 
-def remove_http_resume_proof(target, record):
-    journal = target.with_name(target.name + ".katalog.resume.json")
+def resume_path(target, source):
+    # A change of transport must not destroy the other transport's checkpoint.
+    suffix = ".katalog.direct.resume.json" if "directIP" in source else ".katalog.resume.json"
+    return target.with_name(target.name + suffix)
+
+
+def valid_resume_transport(record, source):
+    if "directIP" in source:
+        if "verifiedBytes" in record or "verifiedSHA256" in record:
+            position = record.get("verifiedBytes")
+            if (type(position) is not int or type(record.get("bytes")) is not int
+                    or record["bytes"] != source.get("size") or not 0 < position < record["bytes"]
+                    or not isinstance(record.get("verifiedSHA256"), str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", record["verifiedSHA256"])):
+                return False
+        return (record.get("version") == 2 and isinstance(source["directIP"], str)
+                and type(source.get("size")) is int and 16 <= source["size"] < 2 ** 32
+                and source.get("tlsPeer") is None and "staging" not in record and "etag" not in record)
+    return record.get("version") == 1 and strong_etag(record.get("etag"))
+
+
+def remove_resume_proof(target, record):
+    journal = resume_path(target, record["source"])
     require_local_data(journal, missing_ok=True)
     if journal.is_symlink() or (journal.exists() and read_local_manifest(journal) != record):
         raise LocalResumeConflict("La preuve de reprise a changé ; fichiers conservés.")
@@ -807,29 +887,28 @@ def remove_http_resume_proof(target, record):
     sync_directory(target.parent)
 
 
-def remove_committed_http_resume(target, committed):
+def remove_committed_resume(target, committed):
     """Finish a proof handoff interrupted after publishing the complete commit."""
-    journal = target.with_name(target.name + ".katalog.resume.json")
+    journal = resume_path(target, committed["source"])
     if require_local_data(journal, missing_ok=True) is None:
         return
     if journal.is_symlink():
         raise LocalResumeConflict("La preuve de reprise a changé ; fichiers conservés.")
     record = read_local_manifest(journal)
     transaction = committed["transaction"]
-    if (not isinstance(record, dict) or record.get("version") != 1
+    if (not isinstance(record, dict) or not valid_resume_transport(record, committed["source"])
             or record.get("source") != committed["source"]
             or record.get("staging") != committed.get("staging")
             or record.get("bytes") != committed["source"]["size"]
             or record.get("sha256") != committed["sha256"]
-            or not strong_etag(record.get("etag"))
             or any(record.get(key) != transaction[key] for key in ("part", "device", "inode"))):
         raise LocalResumeConflict("La preuve de reprise ne correspond pas à la finalisation ; fichiers conservés.")
-    remove_http_resume_proof(target, record)
+    remove_resume_proof(target, record)
 
 
-def discard_http_resume(target, record):
+def discard_resume(target, record):
     """Delete only the owned inode and its unchanged resume proof."""
-    journal = target.with_name(target.name + ".katalog.resume.json")
+    journal = resume_path(target, record["source"])
     part = target.with_name(record["part"])
     require_local_data(part, missing_ok=True)
     require_local_data(journal, missing_ok=True)
@@ -839,11 +918,11 @@ def discard_http_resume(target, record):
         if not same_file_identity(part, record):
             raise CollectionError("La copie partielle a été remplacée ; fichiers conservés.")
         part.unlink()
-    remove_http_resume_proof(target, record)
+    remove_resume_proof(target, record)
 
 
-def load_http_resume(target, source):
-    journal = target.with_name(target.name + ".katalog.resume.json")
+def load_resume(target, source):
+    journal = resume_path(target, source)
     metadata = require_local_data(journal, missing_ok=True)
     if metadata is None:
         return None
@@ -851,31 +930,40 @@ def load_http_resume(target, source):
         if journal.is_symlink() or not journal.is_file() or metadata.st_size > 16384:
             raise ValueError("journal")
         record = read_local_manifest(journal)
-        if (not isinstance(record, dict) or record.get("version") != 1
+        if (not isinstance(record, dict)
                 or not isinstance(record.get("source"), dict)
+                or ("directIP" in record["source"]) != ("directIP" in source)
+                or not valid_resume_transport(record, record["source"])
                 or not isinstance(record.get("part"), str)
                 or not re.fullmatch(re.escape(target.name) + r"\.[a-f0-9]{32}\.part", record["part"])
                 or type(record.get("device")) is not int or type(record.get("inode")) is not int
                 or type(record.get("bytes")) is not int or not 0 <= record["bytes"] <= MAX_LOG_BYTES
-                or not strong_etag(record.get("etag"))
                 or not isinstance(record.get("sha256"), str)
                 or not re.fullmatch(r"[a-f0-9]{64}", record["sha256"])):
             raise ValueError("proof")
         old_source = record["source"]
-        staging_path(record.get("staging"), valid_uuid(old_source.get("uuid")),
-                     remote_path(old_source.get("path"), file=True))
+        identity = valid_uuid(old_source.get("uuid"))
+        remote = remote_path(old_source.get("path"), file=True)
+        if "directIP" not in source:
+            staging_path(record.get("staging"), identity, remote)
         if record["bytes"] > file_size(old_source.get("size")):
             raise ValueError("size")
         part = target.with_name(record["part"])
         part_stat = require_local_data(part)
-        if (not same_file_identity(part, record) or part_stat.st_size < record["bytes"]
+        if (not stat.S_ISREG(part_stat.st_mode) or part_stat.st_nlink != 1
+                or not same_file_identity(part, record) or part_stat.st_size < record["bytes"]
                 or partial_digest(part, record["bytes"]).hexdigest() != record["sha256"]):
             raise ValueError("partial")
         # Unlike completed cache entries, remote staging is bound to its endpoint.
         if old_source != source:
-            if old_source.get("tlsPeer") != source.get("tlsPeer"):
+            if (old_source.get("tlsPeer") != source.get("tlsPeer")
+                    or identity != source["uuid"] or remote != source["path"]):
                 raise LocalResumeConflict("La preuve de reprise provient d’une autre connexion.")
-            discard_http_resume(target, record)
+            if "directIP" in source:
+                # The card is the source. A growing recording or a new address
+                # must not discard its prefix before verifying the actual device.
+                return record
+            discard_resume(target, record)
             return None
         return record
     except CloudFileUnavailable:
@@ -884,11 +972,18 @@ def load_http_resume(target, source):
         raise CollectionError("Preuve de reprise invalide ; copie partielle conservée.") from error
 
 
-def checkpoint_http_resume(target, record, output, digest, total):
+def checkpoint_resume(target, record, output, digest, total, *, verified=None, direct_source=None):
     output.flush()
     os.fsync(output.fileno())
     updated = dict(record, bytes=total, sha256=digest.hexdigest())
-    journal = target.with_name(target.name + ".katalog.resume.json")
+    if direct_source is not None:
+        # Verification of an earlier size or endpoint cannot be carried over.
+        updated.update(source=direct_source)
+        updated.pop("verifiedBytes", None)
+        updated.pop("verifiedSHA256", None)
+    if verified is not None:
+        updated.update(verifiedBytes=verified[0], verifiedSHA256=verified[1].hexdigest())
+    journal = resume_path(target, record["source"])
     require_local_data(journal, missing_ok=True)
     existing = journal.exists() or journal.is_symlink()
     if existing:
@@ -904,6 +999,9 @@ def checkpoint_http_resume(target, record, output, digest, total):
             os.replace(temporary, journal)
         else:
             os.link(temporary, journal)
+        if direct_source is not None:
+            record.pop("verifiedBytes", None)
+            record.pop("verifiedSHA256", None)
         record.update(updated)
         sync_directory(target.parent)
     finally:
@@ -1025,11 +1123,13 @@ def copy_http(host, http_port, staging, part, expected, report, *, target=None, 
             if resume:
                 # Commit the smaller verified prefix before truncation. A crash
                 # may leave extra bytes, never a journal longer than its file.
-                checkpoint_http_resume(target, resume, output, digest, total)
+                checkpoint_resume(target, resume, output, digest, total)
             output.truncate(total)
             output.seek(total)
-            deadline = time.monotonic() + max(HTTP_COPY_MIN_SECONDS, min(900, expected / (64 * 1024)))
-            reader = HTTPBodyReader(response.fp, deadline)
+            remaining = expected - total
+            budget = TransferBudget(max(HTTP_COPY_MIN_SECONDS, min(900, remaining / (64 * 1024))),
+                                    remaining, 64 * 1024)
+            reader = HTTPBodyReader(response.fp, budget.deadline)
             response.fp = reader
             checkpoint_at = time.monotonic()
             # A signal may interrupt any step below. Keep the last committed
@@ -1047,21 +1147,189 @@ def copy_http(host, http_port, staging, part, expected, report, *, target=None, 
                     next_digest.update(chunk)
                     output.write(chunk)
                     progress = (progress[0] + len(chunk), next_digest)
+                    reader.deadline = budget.advance(progress[0] - total)
                     report(progress[0])
                     if resume and time.monotonic() - checkpoint_at >= 1:
-                        checkpoint_http_resume(target, resume, output, progress[1], progress[0])
+                        checkpoint_resume(target, resume, output, progress[1], progress[0])
                         checkpoint_at = time.monotonic()
             finally:
                 output.flush()
                 os.fsync(output.fileno())
                 if resume:
-                    checkpoint_http_resume(target, resume, output, progress[1], progress[0])
+                    checkpoint_resume(target, resume, output, progress[1], progress[0])
             total, digest = progress
     if total != expected:
         raise CollectionError("Téléchargement incomplet : %s / %s octets." % (total, expected), retryable=True)
     if hash_file(part) != digest.hexdigest():
         raise LocalResumeConflict("La copie locale a changé pendant le téléchargement ; fichiers conservés.")
     return digest.hexdigest()
+
+
+def direct_checksum(part, expected, sha256):
+    """PX4 CRC32 uses the reflected polynomial with initial and final XOR zero."""
+    crc, count, digest = 0xffffffff, 0, hashlib.sha256()
+    with local_reader(part) as stream:
+        if stream.read(len(MAGIC)) != MAGIC:
+            raise LocalResumeConflict("Signature ULog locale invalide.")
+        stream.seek(0)
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            count += len(chunk)
+            crc = zlib.crc32(chunk, crc)
+            digest.update(chunk)
+    if count != expected or digest.hexdigest() != sha256:
+        raise LocalResumeConflict("La copie locale a changé pendant le téléchargement. Fichiers conservés.")
+    return crc ^ 0xffffffff
+
+
+def direct_block(reader, offset, fields):
+    from gcs_direct import EndOfFileChanged
+    try:
+        return reader.burst(offset)
+    except EndOfFileChanged:
+        # A malformed response is not evidence that the file grew. Only the
+        # size obtained independently on reopening may reschedule the job.
+        reader.close_file()
+        check_log_size(fields["uuid"], fields["path"], fields["total"], reader.open_file())
+        raise
+
+
+def verify_direct_bytes(reader, target, output, digest, resume, fields):
+    """Compare every byte on a second pass if a remote checksum is unavailable.
+
+    The verified prefix is separate from the downloaded prefix. After a lost
+    connection, neither the copy nor its verification has to restart from zero.
+    """
+    total = fields["total"]
+    offset = resume.get("verifiedBytes", 0)
+    if type(offset) is not int or not 0 <= offset < total:
+        raise LocalResumeConflict("Position de vérification invalide. Copie conservée.")
+    prefix = prefix_digest(output, offset)
+    if offset and prefix.hexdigest() != resume.get("verifiedSHA256"):
+        raise LocalResumeConflict("Le début du fichier vérifié a changé. Copie conservée.")
+    emit("phase", phase="verification", bytes=offset, readback=True, **fields)
+    saved = reported = time.monotonic()
+    progress = (offset, prefix)
+    try:
+        while progress[0] < total:
+            block = direct_block(reader, progress[0], fields)
+            if not block or progress[0] + len(block) > total or output.read(len(block)) != block:
+                raise CollectionError("La relecture du drone diffère de la copie. Aucun log n’a été publié.")
+            updated = progress[1].copy()
+            updated.update(block)
+            progress = (progress[0] + len(block), updated)
+            now = time.monotonic()
+            if progress[0] < total and now - saved >= 2:
+                checkpoint_resume(target, resume, output, digest, total, verified=progress)
+                saved = now
+            if now - reported >= 0.5 or progress[0] == total:
+                emit("progress", phase="verification", bytes=progress[0], **fields)
+                reported = now
+    finally:
+        if 0 < progress[0] < total and resume.get("verifiedBytes") != progress[0]:
+            checkpoint_resume(target, resume, output, digest, total, verified=progress)
+    if progress[1].hexdigest() != digest.hexdigest():
+        raise LocalResumeConflict("Le contenu a changé pendant la relecture. Copie conservée.")
+
+
+def copy_direct(reader, part, target, source, resume):
+    from gcs_direct import BLOCK, CRCUnavailable, DirectError
+
+    identity, remote, expected = source["uuid"], source["path"], source["size"]
+    fields = dict(uuid=identity, path=remote, total=expected)
+    with reader:
+        size = reader.open_file()
+        reader.verify_identity(identity)
+        check_log_size(identity, remote, expected, size)
+        count = resume.get("bytes", 0)
+        if resume and resume["source"]["size"] > expected:
+            raise LocalResumeConflict("Le log est plus petit que lors de la tentative précédente. "
+                                      "La copie partielle est conservée. Choisissez un autre dossier.")
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if resume:
+            require_local_data(part)
+            if not same_file_identity(part, resume):
+                raise LocalResumeConflict("La copie partielle a été remplacée. Fichiers conservés.")
+        else:
+            flags |= os.O_CREAT | os.O_EXCL
+        with os.fdopen(os.open(part, flags, 0o600), "r+b") as output:
+            metadata = require_local_data(part, os.fstat(output.fileno()))
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or
+                    (resume and (metadata.st_dev, metadata.st_ino) != (resume["device"], resume["inode"]))):
+                raise LocalResumeConflict("La copie partielle a été remplacée. Fichiers conservés.")
+            digest = prefix_digest(output, count)
+            if resume:
+                if digest.hexdigest() != resume["sha256"]:
+                    raise LocalResumeConflict("La copie partielle a changé. Fichiers conservés.")
+                for offset in sorted({0, max(0, count - BLOCK)}) if count else ():
+                    length = min(BLOCK, count - offset)
+                    output.seek(offset)
+                    if output.read(length) != reader.read(offset, length):
+                        raise CollectionError("Le contenu distant a changé. Relancez la lecture depuis le début.")
+                if resume["source"] != source:
+                    checkpoint_resume(target, resume, output, digest, count, direct_source=source)
+            else:
+                resume.update(version=2, source=source, part=part.name, device=metadata.st_dev,
+                              inode=metadata.st_ino, bytes=0, sha256=digest.hexdigest())
+                checkpoint_resume(target, resume, output, digest, count)
+            if count < expected:
+                emit("phase", phase="direct", bytes=count,
+                     readback=expected > DIRECT_CRC_MAX_BYTES, **fields)
+            output.truncate(count)
+            output.seek(count)
+            saved = reported = time.monotonic()
+            progress = (count, digest)
+            try:
+                while progress[0] < expected:
+                    block = direct_block(reader, progress[0], fields)
+                    if not block or len(block) > expected - progress[0]:
+                        raise CollectionError("Bloc de lecture directe incompatible avec la taille annoncée.")
+                    updated = progress[1].copy()
+                    updated.update(block)
+                    output.write(block)
+                    progress = (progress[0] + len(block), updated)
+                    now = time.monotonic()
+                    if now - saved >= 2:
+                        checkpoint_resume(target, resume, output, progress[1], progress[0])
+                        saved = now
+                    if now - reported >= 0.25 or progress[0] == expected:
+                        emit("progress", phase="direct", bytes=progress[0], **fields)
+                        reported = now
+            finally:
+                # An interruption inside a burst cannot advance the durable offset.
+                checkpoint_resume(target, resume, output, progress[1], progress[0])
+            remote_crc = None
+            if count < expected:
+                reader.close_file()
+                if expected <= DIRECT_CRC_MAX_BYTES:
+                    emit("phase", phase="verification", readback=False, **fields)
+                    try:
+                        remote_crc = reader.crc32()
+                    except CRCUnavailable:
+                        pass
+                    except TimeoutError as error:
+                        raise CollectionError("CRC du drone indisponible. La prochaine tentative vérifiera "
+                                              "le fichier déjà reçu par relecture complète.", retryable=True) from error
+                if remote_crc is None:
+                    # Detect an ongoing recording before spending a second
+                    # full transfer comparing a version that is already stale.
+                    check_log_size(identity, remote, expected, reader.open_file())
+            # A full checkpoint also goes straight to readback. Do not
+            # repeat a stalled CRC calculation after a lost connection.
+            if remote_crc is None:
+                verify_direct_bytes(reader, target, output, progress[1], resume, fields)
+                reader.close_file()
+            sha256 = progress[1].hexdigest()
+            local_crc = direct_checksum(part, expected, sha256)
+            if remote_crc is not None and local_crc != remote_crc:
+                # A CRC over a longer file need not match its earlier prefix.
+                # A missing reply or unchanged size still fails closed.
+                with contextlib.suppress(DirectError, OSError):
+                    check_log_size(identity, remote, expected, reader.open_file())
+                raise CollectionError("Le contrôle CRC du drone diffère de la copie. Aucun log n’a été publié.")
+        # A recording may have grown during the download or the remote CRC.
+        check_log_size(identity, remote, expected, reader.open_file())
+        reader.close_file()
+    return sha256, {"crc32": f"{local_crc:08x}", "verifiedBy": "readback" if remote_crc is None else "remoteCRC32"}
 
 
 def request_staging(host, port, identity, remote, expected):
@@ -1080,7 +1348,8 @@ def request_staging(host, port, identity, remote, expected):
             "uuid": identity, "dist_file": remote, "local_file": staging, "filesize": expected})
         complete = False
         last_progress = -1
-        for topic, data in mqtt.messages(transfer_timeout):
+        budget = TransferBudget(transfer_timeout, expected, 8192)
+        for topic, data in mqtt.messages(transfer_timeout, budget=budget):
             if not same_drone(data, identity) or data.get("opcode") != 2:
                 continue
             if data.get("filename") not in (remote, staging):
@@ -1091,6 +1360,11 @@ def request_staging(host, port, identity, remote, expected):
                 emit("transfer_finished", uuid=identity, path=remote,
                      filename=data["filename"], retCode=data.get("ret_code"))
                 if data.get("ret_code") != 0:
+                    if data["ret_code"] == 2 and TLS_PEER.get() is None:
+                        raise CollectionError(
+                            "La GCS a interrompu la copie (code 2). Dans « Voir les logs », "
+                            "vous pouvez choisir « Téléchargement direct » sur le réseau local du drone.",
+                            retryable=True)
                     raise CollectionError("Échec du transfert drone → GCS (code %s)." % data.get("ret_code"),
                                           retryable=data.get("ret_code") in (1, 2, 3))
                 complete = True
@@ -1101,25 +1375,38 @@ def request_staging(host, port, identity, remote, expected):
                         and (isinstance(transferred, int) or math.isfinite(transferred))):
                     transferred = max(0, min(expected, int(transferred)))
                     if transferred > last_progress:
-                        emit("progress", uuid=identity, path=remote, bytes=transferred, total=expected, phase="drone")
+                        deadline = budget.advance(transferred)
+                        emit("progress", uuid=identity, path=remote, bytes=transferred, total=expected, phase="drone",
+                             timeoutSeconds=max(0, deadline - time.monotonic()))
                         last_progress = transferred
         if not complete:
             raise CollectionError("Le transfert drone → GCS n’a pas été confirmé.", retryable=True)
     return staging
 
 
-def download(host, port, http_port, identity, remote, expected, destination, *, reserved_bytes=0):
+def download(host, port, http_port, identity, remote, expected, destination, *, reserved_bytes=0, direct_ip=None):
     remote = remote_path(remote, file=True)
     expected = file_size(expected)
     if expected < 16:
         raise CollectionError("Fichier vide ou en-tête ULog incomplet.")
     if type(reserved_bytes) is not int or not 0 <= reserved_bytes <= MAX_LOG_BYTES * MAX_FILES:
         raise CollectionError("Budget des transferts en cours invalide.")
+    reader = None
+    if direct_ip is not None:
+        if TLS_PEER.get() is not None:
+            raise CollectionError("La lecture directe est indisponible avec une GCS authentifiée.")
+        from gcs_direct import DirectError, Reader, MAX_OFFSET
+        if expected > MAX_OFFSET:
+            raise CollectionError("Ce log dépasse la capacité d’adressage MAVFTP (4 Gio). Utilisez la GCS.")
+        reader = Reader(direct_ip, remote)
     target = local_target(destination, identity, remote)
     source = {"host": host.lower(), "port": port, "httpPort": http_port,
               "uuid": identity, "path": remote, "size": expected}
     if peer := TLS_PEER.get():
         source["tlsPeer"] = peer.proof
+    if reader:
+        source["directIP"] = direct_ip
+    target = target_for_revision(target, source)
     recover_pending_commit(target, source)
     record = cache_record(target, source)
     if record:
@@ -1128,48 +1415,61 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         return
     if target.exists():
         raise CollectionError("Un fichier non vérifié existe déjà à la destination ; il est conservé.")
-    resume = load_http_resume(target, source) or {}
+    resume = load_resume(target, source) or {}
     part = target.with_name(resume["part"] if resume else target.name + "." + uuid_module.uuid4().hex + ".part")
     manifest = target.with_name(target.name + ".katalog.json")
     pending = target.with_name(target.name + ".katalog.pending.json")
     pending_temporary = pending.with_name(pending.name + "." + uuid_module.uuid4().hex + ".tmp")
     pending_identity = {}
     preserve_cloud_files = False
-    preserve_http_resume = False
+    preserve_resume = False
     transaction = {}
     if manifest.exists() or manifest.is_symlink():
         raise CollectionError("Un manifeste sans fichier associé existe déjà ; il est conservé.")
     require_download_space(target, expected, part=part, resume=resume, reserved_bytes=reserved_bytes)
-    verify_remote_size(host, port, identity, remote, expected)
-    try:
-        while True:
-            require_download_space(target, expected, part=part, resume=resume, reserved_bytes=reserved_bytes)
-            staging = resume["staging"] if resume else request_staging(host, port, identity, remote, expected)
-            # FTP may take minutes; recheck before beginning the local HTTP copy.
-            require_download_space(target, expected, part=part, resume=resume, reserved_bytes=reserved_bytes)
-            emit("phase", uuid=identity, path=remote, phase="http", bytes=resume.get("bytes", 0), total=expected)
-            try:
-                digest = copy_http(host, http_port, staging, part, expected, lambda transferred:
-                    emit("progress", uuid=identity, path=remote, bytes=transferred, total=expected, phase="http"),
-                    target=target, source=source, resume=resume)
-                break
-            except StagingChanged:
-                # The previous path may now contain a different log with the same
-                # basename. Only a fresh MQTT transfer can establish its source.
-                discard_http_resume(target, resume)
-                resume = {}
-                part = target.with_name(target.name + "." + uuid_module.uuid4().hex + ".part")
-        emit("phase", uuid=identity, path=remote, phase="verification", bytes=expected, total=expected)
-        # An active file can grow after the first check. Never import that copy.
+    if not reader:
         verify_remote_size(host, port, identity, remote, expected)
-        record = {"source": source, "sha256": digest, "staging": staging,
+    try:
+        if reader:
+            try:
+                digest, proof = copy_direct(reader, part, target, source, resume)
+            except TimeoutError as error:
+                raise CollectionError("Délai de réponse du drone dépassé. Les blocs déjà reçus sont conservés.",
+                                      retryable=True) from error
+            except DirectError as error:
+                # A refusal, an armed vehicle or a different endpoint must
+                # never delete a previously verified local prefix.
+                raise LocalResumeConflict(str(error)) from error
+        else:
+            while True:
+                require_download_space(target, expected, part=part, resume=resume, reserved_bytes=reserved_bytes)
+                staging = resume["staging"] if resume else request_staging(host, port, identity, remote, expected)
+                # FTP may take minutes; recheck before beginning the local HTTP copy.
+                require_download_space(target, expected, part=part, resume=resume, reserved_bytes=reserved_bytes)
+                emit("phase", uuid=identity, path=remote, phase="http", bytes=resume.get("bytes", 0), total=expected)
+                try:
+                    digest = copy_http(host, http_port, staging, part, expected, lambda transferred:
+                        emit("progress", uuid=identity, path=remote, bytes=transferred, total=expected, phase="http"),
+                        target=target, source=source, resume=resume)
+                    break
+                except StagingChanged:
+                    # The previous path may now contain a different log with the same
+                    # basename. Only a fresh MQTT transfer can establish its source.
+                    discard_resume(target, resume)
+                    resume = {}
+                    part = target.with_name(target.name + "." + uuid_module.uuid4().hex + ".part")
+            emit("phase", uuid=identity, path=remote, phase="verification", bytes=expected, total=expected)
+            # An active file can grow after the first check. Never import that copy.
+            verify_remote_size(host, port, identity, remote, expected)
+            proof = {"staging": staging}
+        record = {"source": source, "sha256": digest, **proof,
                   "collectedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         part_stat = require_local_data(part)
         transaction = {"part": part.name, "device": part_stat.st_dev, "inode": part_stat.st_ino}
         record["transaction"] = transaction
         # Only expose the recovery name after its complete contents are durable.
         # An interruption before publication leaves a private temporary file,
-        # which cannot hide a valid HTTP resume or overwrite another proof.
+        # which cannot hide a valid resume or overwrite another proof.
         with pending_temporary.open("x") as stream:
             pending_stat = os.fstat(stream.fileno())
             pending_identity = {"device": pending_stat.st_dev, "inode": pending_stat.st_ino}
@@ -1183,8 +1483,8 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         sync_directory(target.parent)
         if resume:
             # The fully verified commit proof now owns recovery. Do not leave an
-            # obsolete HTTP journal pointing at the part after it is promoted.
-            remove_http_resume_proof(target, resume)
+            # obsolete resume journal pointing at the part after it is promoted.
+            remove_resume_proof(target, resume)
             resume = {}
         # Hard link creation refuses to overwrite a concurrently created target.
         require_local_data(part)
@@ -1204,8 +1504,10 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         preserve_cloud_files = True
         raise
     except BaseException as error:
-        preserve_http_resume = bool(resume) and (isinstance(error, (Cancelled, LocalResumeConflict, InsufficientDiskSpace))
-                                                or retryable_error(error) or is_disk_full(error))
+        preserve_resume = bool(resume) and (
+            isinstance(error, (Cancelled, LocalResumeConflict, InsufficientDiskSpace))
+            or (reader is not None and isinstance(error, LogGrowing))
+            or retryable_error(error) or is_disk_full(error))
         if is_disk_full(error):
             raise InsufficientDiskSpace(
                 "Le volume de destination n’a plus assez d’espace pour la collecte. Libérez de l’espace "
@@ -1215,9 +1517,9 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         # Inspect ownership instead of a post-link flag: a signal can arrive
         # immediately after link() has published the proof, before it returns.
         pending_published = same_file_identity(pending, pending_identity)
-        if not preserve_cloud_files and not preserve_http_resume and not pending_published:
+        if not preserve_cloud_files and not preserve_resume and not pending_published:
             if resume:
-                discard_http_resume(target, resume)
+                discard_resume(target, resume)
             else:
                 part.unlink(missing_ok=True)
         if not preserve_cloud_files and same_file_identity(pending_temporary, pending_identity):
@@ -1290,11 +1592,14 @@ def main(argv=None):
         parser.add_argument("--tls-ca-der", help="Autorité TLS publique DER en base64, appliquée à MQTT et HTTPS.")
         parser.add_argument("--uuid")
         parser.add_argument("--remote")
+        parser.add_argument("--direct-ip", help="Lecture MAVFTP directe sur l’IPv4 privée du drone, port TCP 5760.")
         parser.add_argument("--size", type=int)
         parser.add_argument("--destination")
         parser.add_argument("--reserved-bytes", type=int, default=0)
         args = parser.parse_args(argv)
         host, port = valid_host(args.host), valid_port(args.port)
+        if args.direct_ip is not None and (args.command != "download" or args.tls_ca_der is not None):
+            raise CollectionError("Lecture directe réservée aux téléchargements sur réseau local sans TLS.")
         if args.tls_ca_der is not None:
             tls_token = TLS_PEER.set(TLSPeer(args.tls_ca_der, host, port, valid_port(args.http_port)))
         if args.command == "discover":
@@ -1310,11 +1615,16 @@ def main(argv=None):
                 if args.remote is None or args.size is None or not args.destination:
                     raise CollectionError("Le téléchargement exige --remote, --size et --destination.")
                 download(host, port, valid_port(args.http_port), identity, args.remote, args.size, args.destination,
-                         reserved_bytes=args.reserved_bytes)
+                         reserved_bytes=args.reserved_bytes, direct_ip=args.direct_ip)
         return 0
     except Cancelled as error:
         emit("error", message=str(error), cancelled=True, retryable=False, cancellationRemoteStopped=False)
         return 130
+    except LogGrowing as error:
+        # Retrying the same size would be a permanent loop in an older client.
+        emit("error", reason="growing", message=str(error), retryable=False,
+             uuid=error.identity, path=error.remote, bytes=error.actual)
+        return 1
     except (CollectionError, OSError, ValueError, EOFError, http.client.HTTPException) as error:
         message = ("Le volume de destination n’a plus assez d’espace pour la collecte. "
                    "Libérez de l’espace puis réessayez. Les fichiers existants sont conservés."

@@ -67,7 +67,11 @@ final class GCSRestoreRecoveryTests: XCTestCase {
             let repo = try GCSQueueRepository(url: output)
             let restored = try repo.retainedTransfers()
             let interrupted = Set(["queued", "retrying", "downloading", "importing"])
-            XCTAssertEqual(restored.map(\.state), states.map { interrupted.contains($0) ? "interrupted" : $0 })
+            let expectedStates = states.map { interrupted.contains($0) ? "interrupted" : $0 }
+            XCTAssertEqual(restored.map(\.state), expectedStates.filter { $0 != "dismissed" })
+            // Cleared rows must survive archive restore as history without
+            // returning to the displayed queue or consuming a retry slot.
+            XCTAssertEqual(try states.map { try repo.transfer(id: $0)?.state }, expectedStates)
             XCTAssertEqual(Set(try repo.retryableTransfers(authorizedUUIDs: [uuid]).map(\.id)),
                            interrupted.union(["failed", "interrupted", "stopped"]))
             XCTAssertTrue(try repo.retryableTransfers(authorizedUUIDs: []).isEmpty)

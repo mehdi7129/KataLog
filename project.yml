@@ -41,7 +41,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: KataLog
         INFOPLIST_KEY_CFBundleIconFile: KataLog
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: KataLog se connecte à votre GCS pour découvrir votre flotte et récupérer ses logs.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: KataLog utilise le réseau local pour découvrir votre flotte via la GCS et lire les logs via la GCS ou directement sur le drone choisi.
         INFOPLIST_KEY_NSDesktopFolderUsageDescription: KataLog accède aux dossiers de logs choisis sur votre Bureau pour les analyser et y conserver les copies collectées.
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_KatalogSparkleVersion: 2.10.0

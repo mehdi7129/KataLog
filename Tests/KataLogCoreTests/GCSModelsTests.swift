@@ -2,8 +2,29 @@ import XCTest
 @testable import KataLogCore
 
 final class GCSModelsTests: XCTestCase {
+    func testDirectReadbackHasItsOwnCounterAndRequiresVerificationBeforeCompletion() {
+        var item = GCSTransfer(droneUUID: "0102030405060708090A0B0C", remotePath: "/log.ulg", size: 100,
+                               host: "gcs.local", destination: "/tmp")
+        item.state = "downloading"; item.directRequested = true
+        item.receiveProgress(phase: "direct", bytes: 100, total: 100)
+        item.phase = "verification"; item.phaseBytes = 0
+        item.receiveProgress(phase: "verification", bytes: 46, total: 100)
+        item.receiveProgress(phase: "verification", bytes: 40, total: 100)
+        item.receiveProgress(phase: "verification", bytes: 120, total: 150)
+        item.receiveProgress(phase: "direct", bytes: 100, total: 100)
+        XCTAssertEqual(item.phase, "verification")
+        XCTAssertEqual(item.phaseProgress, 0.46)
+        XCTAssertEqual(item.completedBytes, 100)
+        XCTAssertEqual(item.workFraction, 0.99)
+        item.receiveProgress(phase: "verification", bytes: 100, total: 100)
+        XCTAssertEqual(item.phaseProgress, 1)
+        XCTAssertEqual(item.workFraction, 0.99)
+        item.state = "downloaded"
+        XCTAssertEqual(item.workFraction, 1)
+    }
+
     func testPhaseTransitionsPreserveLegacyScaleAndIgnoreUnknownOrDelayedEvents() {
-        for phase in [nil, "drone", "http", "verification", "verified", "import", "future-phase"] as [String?] {
+        for phase in [nil, "drone", "http", "direct", "verification", "verified", "import", "future-phase"] as [String?] {
             var item = GCSTransfer(droneUUID: "0102030405060708090A0B0C", remotePath: "/log.ulg", size: 100,
                                    host: "gcs.local", destination: "/tmp")
             item.state = "downloading"; item.phase = phase
@@ -13,7 +34,7 @@ final class GCSModelsTests: XCTestCase {
             XCTAssertEqual(item.phaseBytes, 30)
             XCTAssertEqual(item.completedBytes, 40)
             item.receiveProgress(phase: "drone", bytes: 20, total: 100)
-            if ["http", "verification", "verified", "import"].contains(phase ?? "") {
+            if ["http", "direct", "verification", "verified", "import"].contains(phase ?? "") {
                 XCTAssertEqual(item.phase, phase)
                 XCTAssertEqual(item.phaseBytes, 30)
             } else {

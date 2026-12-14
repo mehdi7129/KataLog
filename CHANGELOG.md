@@ -8,6 +8,10 @@ Les tags et archives déjà publiés restent immuables.
 
 ## 0.10.0 · build 30 en préparation
 
+- Les logs en cours d’écriture attendent une taille stable dans la même file.
+- Lecture directe des logs PX4 compatibles avec reprise, contrôle d’identité et vérification par CRC ou relecture intégrale.
+- **Vider la file** retire les demandes en attente ou en échec et conserve les copies locales.
+- Les copies vérifiées de plus de 1 Gio restent disponibles sans lancer une analyse hors limite.
 - Cible unique macOS 27.x sur Apple Silicon pour l’app, le moteur, la CI et Sparkle.
 - Restauration GCS avec vérification de l’écriture avant remplacement, conservation des états historiques et reprise depuis une bibliothèque en erreur.
 - Copie USB absente signalée, réassociation ou recollecte avec contrôle du SHA d’origine et conservation du job.

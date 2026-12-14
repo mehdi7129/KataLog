@@ -228,14 +228,14 @@ class HTTPResumeTests(unittest.TestCase):
             journal.unlink()
             journal.symlink_to(journal.with_name("unrelated-missing-file"))
             with self.assertRaises(gcs.LocalResumeConflict):
-                gcs.discard_http_resume(target, record)
+                gcs.discard_resume(target, record)
             self.assertTrue(journal.is_symlink())
             self.assertTrue(part.exists())
 
     def test_prefix_modified_after_load_is_not_adopted_by_next_checkpoint(self):
         with Simulator() as sim, tempfile.TemporaryDirectory() as directory:
             _, journal = self.interrupt(sim, directory)
-            load = gcs.load_http_resume
+            load = gcs.load_resume
             def replaced_after_read(target, source):
                 record = load(target, source)
                 with target.with_name(record["part"]).open("r+b") as stream:
@@ -243,7 +243,7 @@ class HTTPResumeTests(unittest.TestCase):
                     stream.write(b"Z")
                 return record
             sim.http_writer = self.range_writer([])
-            with patch.object(gcs, "load_http_resume", replaced_after_read):
+            with patch.object(gcs, "load_resume", replaced_after_read):
                 with self.assertRaisesRegex(gcs.CollectionError, "copie partielle a changé"):
                     self.collect(sim, directory)
             self.assertFalse(self.paths(directory)[0].exists())
@@ -256,13 +256,13 @@ class HTTPResumeTests(unittest.TestCase):
             with self.subTest(after_checkpoint=after_checkpoint), Simulator() as sim, tempfile.TemporaryDirectory() as directory:
                 _, journal = self.interrupt(sim, directory)
                 sim.http_writer = self.range_writer([], mode="ignored")
-                checkpoint = gcs.checkpoint_http_resume
+                checkpoint = gcs.checkpoint_resume
                 def stop_at_restart(target, record, output, digest, total):
                     self.assertEqual(total, 0)
                     if after_checkpoint:
                         checkpoint(target, record, output, digest, total)
                     raise gcs.Cancelled("cancel at restart")
-                with patch.object(gcs, "checkpoint_http_resume", stop_at_restart):
+                with patch.object(gcs, "checkpoint_resume", stop_at_restart):
                     with self.assertRaises(gcs.Cancelled):
                         self.collect(sim, directory)
                 record = json.loads(journal.read_text())

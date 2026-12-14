@@ -11,7 +11,7 @@ public struct GCSTransferRates: Sendable {
     public mutating func remove(id: String) { measurements[id] = nil }
 
     public mutating func record(id: String, phase: String?, bytes: Int64, now: TimeInterval) {
-        guard let phase, ["drone", "http"].contains(phase), bytes >= 0, now.isFinite else {
+        guard let phase, ["drone", "http", "direct", "verification"].contains(phase), bytes >= 0, now.isFinite else {
             measurements[id] = nil; return
         }
         let sample = Sample(time: now, bytes: bytes)

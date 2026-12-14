@@ -194,7 +194,7 @@ cat > "$app_path/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>KatalogBundledEngineRequired</key><true/>
   <key>CFBundleIconFile</key><string>KataLog</string>
-  <key>NSLocalNetworkUsageDescription</key><string>KataLog se connecte à votre GCS pour découvrir votre flotte et récupérer ses logs.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>KataLog utilise le réseau local pour découvrir votre flotte via la GCS et lire les logs via la GCS ou directement sur le drone choisi.</string>
   <key>NSDesktopFolderUsageDescription</key><string>KataLog accède aux dossiers de logs choisis sur votre Bureau pour les analyser et y conserver les copies collectées.</string>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>

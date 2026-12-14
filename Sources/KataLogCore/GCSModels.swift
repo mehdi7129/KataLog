@@ -68,9 +68,9 @@ public struct GCSLogFile: Decodable, Identifiable, Sendable {
 /// Known values are used for behavior, while persisted transfers keep their raw
 /// strings so an unknown legacy/future value is never rewritten or rejected.
 enum GCSTransferState: String, CaseIterable, Sendable {
-    case queued, retrying, downloading, importing, downloaded, complete, failed, interrupted, stopped
+    case queued, retrying, downloading, importing, downloaded, complete, failed, interrupted, stopped, dismissed
 
-    enum Category: Sendable { case pending, active, successful, failed, stopped }
+    enum Category: Sendable { case pending, active, successful, failed, stopped, dismissed }
     var category: Category {
         switch self {
         case .queued, .retrying: .pending
@@ -78,17 +78,18 @@ enum GCSTransferState: String, CaseIterable, Sendable {
         case .downloaded, .complete: .successful
         case .failed, .interrupted: .failed
         case .stopped: .stopped
+        case .dismissed: .dismissed
         }
     }
 }
 
 enum GCSTransferPhase: String, CaseIterable, Sendable {
-    case drone, http, verification, verified, importing = "import"
+    case drone, http, direct, verification, verified, importing = "import"
 
     var acceptsDroneProgress: Bool {
         switch self {
         case .drone: true
-        case .http, .verification, .verified, .importing: false
+        case .http, .direct, .verification, .verified, .importing: false
         }
     }
 }
@@ -97,7 +98,7 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
     public var id: String = UUID().uuidString
     public let droneUUID: String
     public let remotePath: String
-    public let size: Int64
+    public private(set) var size: Int64
     public var host: String
     /// First endpoint used before an explicit connection change; history stays intact.
     public var originalHost: String?
@@ -113,6 +114,11 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
     public var clientID: String?
     /// Explicit requests precede bulk jobs without moving active array entries.
     public var manualPriority: Bool?
+    /// The operator supplies the address in the current session, never from a restored queue.
+    public var directRequested: Bool?
+    /// The collector will compare every byte during a second pass.
+    public var readback: Bool?
+    public var waitingForSize: Bool?
     public var attempts: Int?
     public var nextRetryAt: Date?
     public var remoteBusyUntil: Date?
@@ -126,17 +132,23 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
     public var isPending: Bool { stateCategory == .pending }
     public var isActive: Bool { stateCategory == .active }
     public var isSuccessful: Bool { stateCategory == .successful }
+    public var isDismissed: Bool { stateCategory == .dismissed }
     public var isRetryable: Bool { stateCategory == .failed || stateCategory == .stopped }
+    public var isResumingDirect: Bool {
+        state == "retrying" && directRequested == true && (knownPhase == .direct || knownPhase == .verification)
+    }
     public var progress: Double { size > 0 ? min(1, max(0, Double(completedBytes) / Double(size))) : 0 }
     /// Overall collection work, distinct from the bytes received on this Mac.
     /// Drone → GCS and GCS → Mac each contribute half; 100% requires success.
     public var workFraction: Double {
         if isSuccessful { return 1 }
-        guard !isPending, size > 0 else { return 0 }
+        guard !isPending || isResumingDirect, size > 0 else { return 0 }
         let fraction: Double
         switch knownPhase {
         case .drone: fraction = 0.5 * (phaseProgress ?? 0)
         case .http: fraction = 0.5 + 0.5 * progress
+        case .direct where readback == true: fraction = 0.5 * progress
+        case .verification where readback == true: fraction = 0.5 + 0.5 * (phaseProgress ?? 0)
         default: fraction = progress // Queues/collectors predating transport phases.
         }
         return min(0.99, max(0, fraction))
@@ -148,7 +160,16 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
     public mutating func receiveProgress(phase incomingPhase: String?, bytes: Int64, total: Int64?) {
         // Legacy collectors reported a single transport. New collectors always identify it.
         let incoming = GCSTransferPhase(rawValue: incomingPhase ?? GCSTransferPhase.http.rawValue)
-        guard incoming == .drone || incoming == .http else { return }
+        if incoming == .verification {
+            // A direct readback has its own counter. These bytes are compared
+            // in place and cannot count a second time toward the local copy.
+            guard directRequested == true, knownPhase == .verification, total == size else { return }
+            phaseTotal = size
+            phaseBytes = min(size, max(phaseBytes ?? 0, max(0, bytes)))
+            return
+        }
+        if directRequested == true, knownPhase == .verification { return }
+        guard incoming == .drone || incoming == .http || incoming == .direct else { return }
         // A delayed drone event cannot rewind an HTTP/verification phase.
         if incoming == .drone, knownPhase?.acceptsDroneProgress == false { return }
         if phase != incomingPhase { phaseBytes = 0 }
@@ -156,7 +177,7 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
         phase = incomingPhase
         phaseTotal = max(0, total ?? size)
         phaseBytes = min(phaseTotal ?? size, max(phaseBytes ?? 0, max(0, bytes)))
-        if incoming == .http { completedBytes = min(max(0, size), max(completedBytes, max(0, bytes))) }
+        if incoming == .http || incoming == .direct { completedBytes = min(max(0, size), max(completedBytes, max(0, bytes))) }
     }
     public var filename: String { (remotePath as NSString).lastPathComponent }
     public init(droneUUID: String, remotePath: String, size: Int64, host: String, destination: String) {
@@ -168,6 +189,27 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
             state = GCSTransferState.interrupted.rawValue
             error = "Collecte interrompue. Réessayez pour vérifier le fichier local et reprendre la file."
         }
+    }
+    /// A changed listing isn't a failed network attempt. Hold the same job until
+    /// the next preflight confirms this exact size, freeing its per-drone slot.
+    public mutating func deferGrowingLog(_ event: GCSCollectorEvent, now: Date = Date()) -> Bool {
+        guard state == "downloading", event.event == "error", event.reason == "growing",
+              event.uuid == droneUUID, event.path == remotePath, let actual = event.bytes,
+              actual > size, actual <= 8 * 1024 * 1024 * 1024, localPath == nil, sha256 == nil else { return false }
+        size = actual
+        state = "retrying"; waitingForSize = true
+        completedBytes = 0; phase = nil; phaseBytes = nil; phaseTotal = nil; readback = nil
+        attemptCount = max(0, attemptCount - 1)
+        nextRetryAt = now.addingTimeInterval(15)
+        error = "Enregistrement en cours. Le téléchargement reprendra quand la taille sera stable."
+        return true
+    }
+    /// Keep the audit trail and any outstanding GCS lock, without re-enqueuing it.
+    public mutating func dismiss() {
+        guard isPending || isRetryable else { return }
+        state = GCSTransferState.dismissed.rawValue
+        nextRetryAt = nil; waitingForSize = nil; error = nil
+        batchID = "dismissed-" + id
     }
     public mutating func retargetPending(to host: String) {
         guard isPending, self.host != host else { return }
@@ -191,10 +233,12 @@ public struct GCSCollectorEvent: Decodable, Sendable {
     public let localPath: String?
     public let sha256: String?
     public let message: String?
+    public let reason: String?
     public let cached: Bool?
     public let retryable: Bool?
     public let timeoutSeconds: Double?
     public let phase: String?
+    public let readback: Bool?
     public let inventoryID: String?
     public let pageIndex: Int?
     public let totalFiles: Int?
@@ -282,6 +326,8 @@ enum GCSProgressMath {
 
 /// Pure scheduling rules shared by UI orchestration and regression tests.
 public enum GCSQueuePolicy {
+    /// Matches analyzer.MAX_IMPORT_FILE_BYTES. Larger logs still transfer and verify.
+    public static let maxImportFileBytes: Int64 = 1_073_741_824
     public static let maxAttempts = 3
     public static let maxConcurrentDownloads = 2
     public static let concurrentDownloadRange = 1...4

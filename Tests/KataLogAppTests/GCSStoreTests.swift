@@ -203,6 +203,7 @@ if cmd=='inventory':
     for p in paths:
         local=(pathlib.Path(arg('--destination')) if mode=='destination-cache' else root)/(u+pathlib.Path(p).name+'.cache')
         item=dict(path=p,size=64,isDownloaded=local.exists())
+        if mode=='large': item['size']=1073741825
         if local.exists(): item.update(localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
         files.append(item)
     if mode=='empty-inventory': files=[]
@@ -221,6 +222,40 @@ else:
     count=root/(key+'.attempt');attempt=int(count.read_text())+1 if count.exists() else 1;count.write_text(str(attempt))
     fd=os.open(root/'trace.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600)
     os.write(fd,(json.dumps(dict(uuid=u,path=p,attempt=attempt,time=time.time(),host=arg('--host'),destination=arg('--destination'),reservedBytes=int(arg('--reserved-bytes'))))+'\n').encode());os.close(fd)
+    if mode=='large':
+        assert int(arg('--size'))==1073741825
+        emit('downloaded',uuid=u,path=p,bytes=int(arg('--size')),localPath=str(local),sha256='f'*64)
+        sys.exit(0)
+    if mode=='growing':
+        if arg('--size')=='64':
+            emit('error',reason='growing',uuid=u,path=p,bytes=128,retryable=False,message='size increased')
+            sys.exit(1)
+        assert arg('--size')=='128'
+        local.write_bytes(b'x'*128)
+        emit('downloaded',uuid=u,path=p,bytes=128,localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+        sys.exit(0)
+    if mode=='direct-readback':
+        assert list(map(int, arg('--direct-ip').split('.')))==[10, 1, 2, 3]
+        if attempt==1: emit('phase',uuid=u,path=p,bytes=64,total=64,phase='direct',readback=True)
+        emit('phase',uuid=u,path=p,bytes=0 if attempt==1 else 32,total=64,phase='verification',readback=True)
+        if attempt==1:
+            emit('progress',uuid=u,path=p,bytes=32,total=64,phase='verification')
+            emit('error',message='simulated readback timeout',retryable=True)
+            sys.exit(1)
+        emit('progress',uuid=u,path=p,bytes=48,total=64,phase='verification')
+        while not (root/'finish-readback').exists(): time.sleep(.02)
+        local.write_bytes(b'x'*64)
+        emit('downloaded',uuid=u,path=p,bytes=64,localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+        sys.exit(0)
+    if mode=='direct':
+        assert list(map(int, arg('--direct-ip').split('.')))==[10, 1, 2, 3] and '--tls-ca-der' not in sys.argv
+        emit('phase',uuid=u,path=p,bytes=0,total=64,phase='direct')
+        emit('progress',uuid=u,path=p,bytes=32,total=64,phase='direct')
+        while not (root/'resume-direct').exists(): time.sleep(.02)
+        emit('phase',uuid=u,path=p,bytes=64,total=64,phase='verification')
+        local.write_bytes(b'x'*64)
+        emit('downloaded',uuid=u,path=p,bytes=64,localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+        sys.exit(0)
     if mode=='delayed-start':
         deadline=time.monotonic()+8
         while not (root/'release-downloads').exists() and time.monotonic()<deadline: time.sleep(.02)

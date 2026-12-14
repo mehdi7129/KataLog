@@ -25,6 +25,7 @@
 		1785D80523917AECF541B8B0 /* LibraryCommandCapabilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62B4C605EF5907F193E7E4D9 /* LibraryCommandCapabilities.swift */; };
 		1E5EA08A906E690DDCE90454 /* LibraryStorageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53B41688D88BD65000BB0B41 /* LibraryStorageStore.swift */; };
 		1F79A47BEF8649BAF132A57F /* AlertExplanationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2879274F7AD19AC7F2F22D47 /* AlertExplanationView.swift */; };
+		20DCCC6EE18BF4AC7C66925E /* gcs_direct.py in Resources */ = {isa = PBXBuildFile; fileRef = E3945CD5377CC9C246B33A26 /* gcs_direct.py */; };
 		22CD8121ACA4BABBC4AAC6AB /* library_clients.py in Resources */ = {isa = PBXBuildFile; fileRef = D6D2C407176A5F4FC16D0D9F /* library_clients.py */; };
 		244CACA55F30DDA40588BBA7 /* ApplicationLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81608F1EC59D6A4B4309FB7A /* ApplicationLifecycle.swift */; };
 		2B111F3CA61E9B43BCEA891B /* GCSProcessService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1263800F19D2CD42409464DF /* GCSProcessService.swift */; };
@@ -246,6 +247,7 @@
 		E1A050EC123336047ED0A688 /* LegacyWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyWorkspaceView.swift; sourceTree = "<group>"; };
 		E1FDB937BBB983BCB1B98625 /* DiagnosticView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticView.swift; sourceTree = "<group>"; };
 		E2E283DB8D687AB07D82F948 /* RecordedMetadataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordedMetadataView.swift; sourceTree = "<group>"; };
+		E3945CD5377CC9C246B33A26 /* gcs_direct.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = gcs_direct.py; sourceTree = "<group>"; };
 		E7EE405B99CA1977F2472FB4 /* ParameterComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParameterComparison.swift; sourceTree = "<group>"; };
 		E98860FD022BF7F7428184D5 /* AppPreviewConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPreviewConfiguration.swift; sourceTree = "<group>"; };
 		E9BF98186288FB77D7CDC93D /* GCSModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GCSModels.swift; sourceTree = "<group>"; };
@@ -399,6 +401,7 @@
 				024DFD3EE2076649CC49E2C8 /* backup_history.py */,
 				4788E90D9FA8547F19241078 /* flight_data.py */,
 				CA3768D8DAE5602B32723F6D /* gcs_collect.py */,
+				E3945CD5377CC9C246B33A26 /* gcs_direct.py */,
 				3247BD603F080AB50D31FEA9 /* library_archives.py */,
 				D6D2C407176A5F4FC16D0D9F /* library_clients.py */,
 				3274C95080A9FC5435598C5A /* library_map_overview.py */,
@@ -527,6 +530,7 @@
 				C1525E32F189E0040661953D /* backup_history.py in Resources */,
 				0F0CC77AF5A17C689B4646C3 /* flight_data.py in Resources */,
 				4DE75377E0595A1F4D9CAF16 /* gcs_collect.py in Resources */,
+				20DCCC6EE18BF4AC7C66925E /* gcs_direct.py in Resources */,
 				4223A85F86AB072D4D8A8869 /* library_archives.py in Resources */,
 				22CD8121ACA4BABBC4AAC6AB /* library_clients.py in Resources */,
 				5DF3C224E90DD0FC0D473209 /* library_map_overview.py in Resources */,
@@ -850,7 +854,7 @@
 				INFOPLIST_KEY_KatalogUpdatesEnabled = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "KataLog accède aux dossiers de logs choisis sur votre Bureau pour les analyser et y conserver les copies collectées.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "KataLog se connecte à votre GCS pour découvrir votre flotte et récupérer ses logs.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "KataLog utilise le réseau local pour découvrir votre flotte via la GCS et lire les logs via la GCS ou directement sur le drone choisi.";
 				INFOPLIST_KEY_SUAllowsAutomaticUpdates = NO;
 				INFOPLIST_KEY_SUAutomaticallyUpdate = NO;
 				INFOPLIST_KEY_SUEnableAutomaticChecks = NO;
@@ -889,7 +893,7 @@
 				INFOPLIST_KEY_KatalogUpdatesEnabled = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "KataLog accède aux dossiers de logs choisis sur votre Bureau pour les analyser et y conserver les copies collectées.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "KataLog se connecte à votre GCS pour découvrir votre flotte et récupérer ses logs.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "KataLog utilise le réseau local pour découvrir votre flotte via la GCS et lire les logs via la GCS ou directement sur le drone choisi.";
 				INFOPLIST_KEY_SUAllowsAutomaticUpdates = NO;
 				INFOPLIST_KEY_SUAutomaticallyUpdate = NO;
 				INFOPLIST_KEY_SUEnableAutomaticChecks = NO;

@@ -45,7 +45,12 @@ TLS authentifie la GCS ou la passerelle à laquelle le Mac se connecte. La taill
 - Depuis 0.8.1, un worker séparé analyse les fichiers vérifiés pendant les transferts
   suivants. Au plus quatre fichiers sont en transfert ou en analyse/en attente
   d’analyse. Une erreur d’analyse conserve la copie vérifiée.
-- Pause après les fichiers actifs ; arrêt immédiat sur le Mac et reprise manuelle.
+- **Mettre en pause** laisse finir les fichiers actifs. **Arrêter** interrompt
+  la collecte sur le Mac. Lorsque les opérations locales sont terminées,
+  **Vider la file** retire, après confirmation, toutes les demandes en attente,
+  arrêtées ou en échec, y compris celles qui ne sont plus affichées. Les copies
+  vérifiées, les fichiers partiels et l’historique restent disponibles. Une
+  session GCS encore active continue de réserver son drone.
 - Collecte : **réessais sans limite par défaut** pour les erreurs réseau
   transitoires, avec choix de 3 ou 10 tentatives au total. Délais de 5, 15, 30 puis
   60 secondes, prolongés si une session distante reste en attente de fin. Un drone
@@ -79,11 +84,68 @@ TLS authentifie la GCS ou la passerelle à laquelle le Mac se connecte. La taill
   additionnant seulement les workers du même trajet. Les octets d’une copie déjà
   présente ne comptent pas comme du trafic nouveau ; une mesure périmée disparaît.
 - Cache de copie vérifié par UUID, chemin distant, taille, manifeste et SHA256.
-- Import automatique des fichiers vérifiés ; réanalyse locale sans nouveau transfert.
+- Import automatique des fichiers vérifiés jusqu’à 1 Gio par fichier. Au-delà,
+  la copie vérifiée reste disponible dans le dossier de collecte.
 
-Une copie déjà demandée peut continuer sur la GCS après l'arrêt local. Le délai
-client de 300 à 3 600 secondes n'est pas une preuve d'arrêt distant. Les travaux
-actifs restaurés deviennent interrompus ; une reprise attend le contexte réseau.
+Une copie déjà demandée peut continuer sur la GCS après l’arrêt local. Le délai
+initial de 300 à 3 600 secondes peut être prolongé si le bon transfert progresse.
+Le temps total reste borné en fonction de la taille et d’un débit de référence
+de 8 Kio/s pour Drone → GCS, puis 64 Kio/s pour GCS → Mac. Les publications
+répétées et les données de protocole ne prolongent pas ce délai. Son expiration
+ne prouve aucun arrêt distant. Les travaux actifs restaurés deviennent interrompus.
+
+## Enregistrement en cours
+
+KataLog compare la taille du log avant et après le transfert. Une taille plus
+grande met à jour la même demande et l’inventaire. KataLog libère le créneau
+du drone et vérifie à nouveau la taille après 15 secondes, sans consommer
+d’essai réseau. Si le log grandit encore, le contrôle se répète. Un fichier
+absent ou plus petit demande une actualisation de l’inventaire.
+
+Si une première version plus courte est déjà présente avec un manifeste et
+un SHA-256 valides, la nouvelle copie porte sa taille entre parenthèses à
+côté du fichier initial. Un fichier sans preuve valide reste protégé.
+
+## Téléchargement direct des logs PX4
+
+Si la GCS interrompt une copie longue, notamment avec le code 2, le mode direct
+permet de lire la carte du drone depuis le Mac. Le choix est manuel par fichier
+ou par sélection. **Tout collecter** utilise toujours la GCS pour les nouvelles demandes.
+
+1. Connectez la GCS et ouvrez **Voir les logs** sur le drone désarmé.
+2. Activez **Téléchargement direct** et entrez l’IPv4 privée du drone, sans port.
+3. Cliquez sur **En direct** pour le fichier souhaité, ou sélectionnez plusieurs
+   fichiers puis cliquez sur **Ajouter à la file**. Si la file est en pause,
+   cliquez sur **Reprendre**.
+
+Le Mac doit pouvoir joindre le drone sur TCP 5760. Réservez ce mode à un réseau
+local de confiance. MAVFTP fonctionne ici sans chiffrement. L’option est absente
+lorsque **Exiger une GCS authentifiée** est activé. KataLog contrôle les signaux
+du drone PX4 désarmé et compare le champ sys_uuid de l’en-tête ULog à l’UUID
+choisi. Cette correspondance concerne le format constructeur pris en charge.
+En cas d’identité absente, d’adresse incorrecte ou d’activité concurrente, la
+lecture s’arrête. Après un redémarrage, il faut ressaisir l’adresse. La file
+ne réutilise jamais automatiquement une adresse provenant d’une sauvegarde.
+
+La première lecture directe est indépendante des copies partielles de la GCS.
+KataLog vérifie les positions des blocs et redemande ceux qui manquent. Les
+octets consécutifs et leur SHA-256 sont enregistrés pour la reprise. Avant
+de continuer, le moteur contrôle la copie partielle locale et compare son début
+et sa fin avec la carte du drone.
+
+- Jusqu’à 64 Mio, le moteur compare normalement le CRC32 du drone et celui du
+  Mac. Un CRC différent à taille égale bloque la validation. Si la commande
+  est indisponible, une relecture intégrale remplace ce contrôle. En cas de
+  délai dépassé, la tentative suivante reprend directement la vérification.
+- Au-delà de 64 Mio, le moteur relit le fichier en entier sur le drone et
+  compare chaque octet. La première moitié de la progression correspond à la
+  copie et la seconde à la comparaison. Cette seconde passe prend du temps
+  et peut reprendre après une coupure. Les octets reçus sur le Mac ne sont
+  comptés qu’une fois.
+- Le manifeste local conserve le SHA-256, le mode de contrôle, le CRC32 local
+  et la provenance de la copie. La taille maximale est de 8 Gio via la GCS
+  et de 4 Gio moins un octet en direct, compte tenu des positions sur 32 bits.
+  Les capacités du serveur et du stockage peuvent être inférieures.
 
 ## Reprise après interruption
 
@@ -135,8 +197,9 @@ répertoires différents portant le même basename doivent rester distincts sur 
 signature ULog et SHA256, puis finaliser le fichier et son manifeste. Ces deux
 opérations disposent d’une preuve intermédiaire durable pour reprendre après
 interruption ; elles ne forment pas une transaction atomique commune.
-Le SHA local identifie la copie ; sans empreinte distante, il ne prouve pas une
-égalité de contenu distant ni ne détecte tout remplacement de même chemin/taille.
+Le SHA local identifie la copie. Sur le trajet via la GCS, sans empreinte
+distante, il ne prouve pas une égalité de contenu et ne détecte pas tout
+remplacement à chemin et taille identiques.
 
 Un fichier existant sans manifeste valide est conservé et signalé, jamais écrasé
 implicitement. Les commandes JSONL exposent `retryable` et les événements

@@ -13,6 +13,17 @@ private struct GCSTransferSource: Hashable, Sendable {
     var cacheIdentity: String { "\(uuid):\(path.utf8.count):\(path):\(size):\(destination)" }
 }
 
+/// While a log is open, successive sizes still refer to the same download.
+/// Verified files and cache lookups always retain the exact-size identity.
+private struct GCSLogLocation: Hashable {
+    let uuid: String
+    let path: String
+    let destination: String
+    init(_ item: GCSTransfer) {
+        uuid = item.droneUUID; path = item.remotePath; destination = item.destination
+    }
+}
+
 @MainActor
 final class GCSStore: ObservableObject {
     @Published private(set) var collectionClientID: String?
@@ -188,10 +199,12 @@ final class GCSStore: ObservableObject {
     }
     var transferRateText: String? {
         let now = ProcessInfo.processInfo.systemUptime
-        let parts: [String] = ["drone", "http"].compactMap { phase in
+        let phases = [("drone", "Drone → GCS"), ("http", "GCS → Mac"), ("direct", "Drone → Mac"),
+                      ("verification", "Relecture")]
+        let parts: [String] = phases.compactMap { phase, label in
             guard let rate = transferRates.bytesPerSecond(phase: phase, now: now) else { return nil }
             let amount = ByteCountFormatter.string(fromByteCount: Int64(min(Double(Int64.max / 2), rate)), countStyle: .file)
-            return "\(phase == "drone" ? "Drone → GCS" : "GCS → Mac") · \(amount)/s"
+            return "\(label) · \(amount)/s"
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -322,7 +335,18 @@ final class GCSStore: ObservableObject {
         if activeTransferCount == 0 && bufferedAnalysisCount > 0 {
             return "Analyse des fichiers collectés · \(bufferedAnalysisCount) restant\(bufferedAnalysisCount == 1 ? "" : "s")"
         }
+        if activeTransferCount == 1, let id = transferTasks.keys.first, let index = queueIDIndex[id],
+           queue[index].directRequested == true, queue[index].phase == "verification" {
+            let item = queue[index]
+            if let fraction = item.phaseProgress, fraction < 1 {
+                return "Vérification de \(item.filename) · \(Int(fraction * 100)) % relus sur le drone"
+            }
+            return "Vérification de \(item.filename) avec le drone…"
+        }
         if progress.activeCount > 0 { return "Collecte en cours · jusqu’à \(maxConcurrentDownloads) drones simultanément" }
+        if queue.contains(where: { $0.isPending && $0.waitingForSize == true }) {
+            return "Enregistrement en cours sur le drone. La taille du log sera vérifiée automatiquement."
+        }
         if queue.contains(where: { $0.state == "retrying" }) { return "Nouvel essai automatique programmé pour les transferts interrompus." }
         if progress.pendingCount > 0 { return "En attente d’un drone disponible ou de la fin du transfert GCS précédent." }
         if progress.stoppedCount > 0 { return "Collecte arrêtée · les fichiers déjà vérifiés sont conservés." }
@@ -342,6 +366,13 @@ final class GCSStore: ObservableObject {
         return snapshot.issue
     }
     var canStopCollection: Bool { isBusy || !inventoryRetries.isEmpty || queue.contains(where: \.isPending) }
+    var hasClearableWork: Bool {
+        !inventoryRetries.isEmpty || retryableCount > 0 || queue.contains { $0.isPending || $0.isRetryable }
+    }
+    var canClearQueue: Bool {
+        !isReadOnly && !isMaintenanceBlocked && !terminationRequested && !isBusy && !isScanningFleet &&
+            queueStorageIssue == nil && hasClearableWork
+    }
     private func updateBusy() { isBusy = inventoryTask != nil || !transferTasks.isEmpty || analysisTask != nil || bufferedAnalysisCount > 0 }
     private func isRemoteBusy(_ uuid: String) -> Bool {
         (inventoryBusyUntil[uuid] ?? .distantPast) > Date() || queue.contains { $0.droneUUID == uuid && ($0.remoteBusyUntil ?? .distantPast) > Date() }
@@ -783,6 +814,7 @@ final class GCSStore: ObservableObject {
     }
 
     private func loadRestoredCollectionState() async throws {
+        directRoutes.removeAll()
         reconciledClientIDs = nil
         drones = []; selectedUUID = nil; files = []; selectedFileIDs = []; knownAnalysisHashes = []
         invalidateManualInventories()
@@ -868,6 +900,7 @@ final class GCSStore: ObservableObject {
     }
 
     private func clearTransportPreview() {
+        directRoutes.removeAll()
         inventoryRetries.removeAll()
         invalidateManualInventories()
         selectedFileIDs = []; files = []
@@ -1090,6 +1123,33 @@ final class GCSStore: ObservableObject {
         let destination: String
     }
     private var inventorySnapshots: [InventoryContext: [GCSLogFile]] = [:]
+    // Only an explicit manual action in this process can authorize a direct
+    // connection. A different gateway or a restored queue cannot supply an IP.
+    private var directRoutes: [String: (context: InventoryContext, ip: String)] = [:]
+
+    nonisolated static func validDirectIP(_ value: String) -> Bool {
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { UInt8($0) }
+        guard octets.count == 4, octets.map(String.init).joined(separator: ".") == value else { return false }
+        let hostMask: UInt32
+        switch (octets[0], octets[1]) {
+        case (10, _): hostMask = 0x00ff_ffff
+        case (172, 16...31): hostMask = 0x000f_ffff
+        case (192, 168): hostMask = 0x0000_ffff
+        default: return false
+        }
+        let host = octets.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } & hostMask
+        return host != 0 && host != hostMask
+    }
+
+    private func directArguments(for job: GCSTransfer) throws -> [String] {
+        guard job.directRequested == true else { return [] }
+        guard !requireAuthenticatedPeer, let route = directRoutes[job.id],
+              route.context == InventoryContext(uuid: job.droneUUID, host: job.host, destination: job.destination) else {
+            throw AnalysisError.unavailable("Pour reprendre en direct, ouvrez « Voir les logs » et indiquez à nouveau l’adresse du drone.")
+        }
+        return ["--direct-ip", route.ip]
+    }
     @Published private var readingInventoryUUID: String?
     var isReadingInventory: Bool { readingInventoryUUID != nil && readingInventoryUUID == selectedUUID }
 
@@ -1125,7 +1185,7 @@ final class GCSStore: ObservableObject {
     func transfer(for file: GCSLogFile) -> GCSTransfer? {
         guard let uuid = selectedUUID,
               let index = queueSourceIndex[GCSTransferSource(uuid: uuid, file: file, destination: downloadDirectory.path)] else { return nil }
-        return queue[index]
+        return queue[index].isDismissed ? nil : queue[index]
     }
 
     private var canPrepareManualDownload: Bool {
@@ -1134,22 +1194,29 @@ final class GCSStore: ObservableObject {
         return true
     }
 
-    private func needsManualDownload(_ file: GCSLogFile) -> Bool {
+    private func needsManualDownload(_ file: GCSLogFile, direct: Bool = false) -> Bool {
         guard !file.isDownloaded else { return false }
         if let job = transfer(for: file) {
-            return !job.isActive && !(job.isPending && job.manualPriority == true)
+            let changeRoute = direct && (job.directRequested != true || directRoutes[job.id] == nil)
+            return !job.isActive && (changeRoute || !(job.isPending && job.manualPriority == true))
         }
         return true
     }
 
-    func canDownloadFile(_ file: GCSLogFile) -> Bool {
+    func canDownloadFile(_ file: GCSLogFile, direct: Bool = false) -> Bool {
         guard canPrepareManualDownload,
+              !direct || (!requireAuthenticatedPeer && file.size <= UInt32.max),
               let current = files.first(where: { $0.id == file.id && $0.size == file.size }) else { return false }
-        return needsManualDownload(current)
+        return needsManualDownload(current, direct: direct)
     }
 
     var canEnqueueSelected: Bool {
         canPrepareManualDownload && files.contains { selectedFileIDs.contains($0.id) && needsManualDownload($0) }
+    }
+    var canEnqueueDirectSelection: Bool {
+        guard canPrepareManualDownload, !requireAuthenticatedPeer else { return false }
+        let selected = files.filter { selectedFileIDs.contains($0.id) && needsManualDownload($0, direct: true) }
+        return !selected.isEmpty && selected.allSatisfy { $0.size <= UInt32.max }
     }
 
     func selectDrone(_ uuid: String) async {
@@ -1423,7 +1490,13 @@ final class GCSStore: ObservableObject {
     }
     @discardableResult
     func enqueue(_ candidates: [GCSLogFile], uuid: String, host: String, destination: String, clientID: String? = nil,
-                 manualPriority: Bool = false) async throws -> Int {
+                 manualPriority: Bool = false, directIP: String? = nil) async throws -> Int {
+        if let directIP {
+            guard manualPriority, !requireAuthenticatedPeer, Self.validDirectIP(directIP),
+                  candidates.allSatisfy({ $0.size <= UInt32.max }) else {
+                throw AnalysisError.unavailable("Lecture directe indisponible. Vérifiez l’IPv4 privée du drone et la taille du log (moins de 4 Gio).")
+            }
+        }
         let batchID = currentBatchID, shouldImport = autoImport
         let snapshot = snapshotOverride?() ?? library?.snapshot ?? .empty
         var previousJobs: [GCSTransferSource: GCSTransfer] = [:]
@@ -1440,7 +1513,8 @@ final class GCSStore: ObservableObject {
             let analyzed = shouldImport ? known.union(snapshot.logs.lazy.filter {
                 $0.status != "error" && $0.metadata["parserVersion"] == AnalysisService.parserVersion
             }.map(\.id)) : []
-            for file in candidates where !file.isDownloaded || (shouldImport && !analyzed.contains(file.sha256 ?? "")) {
+            for file in candidates where !file.isDownloaded || (shouldImport && file.size <= GCSQueuePolicy.maxImportFileBytes
+                && !analyzed.contains(file.sha256 ?? "")) {
                 try Task.checkCancellation()
                 let key = GCSTransferSource(uuid: uuid, file: file, destination: destination)
                 let previous: GCSTransfer?
@@ -1451,6 +1525,7 @@ final class GCSStore: ObservableObject {
                 var job = GCSTransfer(droneUUID: uuid, remotePath: file.path, size: file.size, host: host, destination: destination)
                 job.batchID = batchID; job.clientID = clientID
                 job.manualPriority = manualPriority ? true : nil
+                job.directRequested = directIP == nil ? nil : true
                 if file.isDownloaded { job.localPath = file.localPath; job.sha256 = file.sha256 }
                 if let previous { job.id = previous.id; job.remoteBusyUntil = previous.remoteBusyUntil }
                 jobs.append(job)
@@ -1465,14 +1540,23 @@ final class GCSStore: ObservableObject {
         }
         var updated = queue
         var added = 0
+        let context = InventoryContext(uuid: uuid, host: host, destination: destination)
         if manualPriority {
             for file in candidates {
                 let source = GCSTransferSource(uuid: uuid, file: file, destination: destination)
                 guard let index = queueSourceIndex[source], updated[index].isPending,
-                      updated[index].manualPriority != true else { continue }
+                      updated[index].manualPriority != true || directIP != nil else { continue }
                 // Promote in place: active workers retain their array indexes and
                 // an existing job keeps its original client and retry context.
                 updated[index].manualPriority = true
+                if let directIP {
+                    updated[index].directRequested = true
+                    directRoutes[updated[index].id] = (context, directIP)
+                    if updated[index].waitingForSize != true {
+                        updated[index].nextRetryAt = nil; updated[index].attemptCount = 0
+                        updated[index].state = "queued"; updated[index].error = nil
+                    }
+                }
                 dirtyTransferIDs.insert(updated[index].id); added += 1
             }
         }
@@ -1488,27 +1572,39 @@ final class GCSStore: ObservableObject {
                 queueSourceIndex[key] = updated.count; queueIDIndex[job.id] = updated.count
                 updated.append(job)
             }
+            directRoutes[job.id] = directIP.map { (context, $0) }
             dirtyTransferIDs.insert(job.id); added += 1
         }
         if added > 0 {
+            // Old versions of a growing file used to leave one failed job per
+            // size. Retire only unverified requests, preserving completed copies.
+            let selectedSizes = Dictionary(candidates.map { ($0.path, $0.size) }, uniquingKeysWith: max)
+            for i in updated.indices where updated[i].droneUUID == uuid && updated[i].destination == destination &&
+                (updated[i].isPending || updated[i].isRetryable) && updated[i].localPath == nil && updated[i].sha256 == nil {
+                guard let latest = selectedSizes[updated[i].remotePath], updated[i].size < latest else { continue }
+                updated[i].dismiss()
+                directRoutes[updated[i].id] = nil
+                dirtyTransferIDs.insert(updated[i].id)
+            }
             queue = updated
             library?.diagnostics.record(.collectionStarted, correlation: currentBatchID, metrics: [.items: Int64(added)])
         }
         return added
     }
-    func enqueueSelected() {
-        guard permitMutation(), canEnqueueSelected, let uuid = selectedUUID, canRead(uuid) else { return }
-        let candidates = files.filter { selectedFileIDs.contains($0.id) && needsManualDownload($0) }
-        enqueueManually(candidates, uuid: uuid)
+    func enqueueSelected(directIP: String? = nil) {
+        guard permitMutation(), directIP == nil ? canEnqueueSelected : canEnqueueDirectSelection,
+              let uuid = selectedUUID, canRead(uuid) else { return }
+        let candidates = files.filter { selectedFileIDs.contains($0.id) && needsManualDownload($0, direct: directIP != nil) }
+        enqueueManually(candidates, uuid: uuid, directIP: directIP)
     }
 
-    func downloadFile(_ file: GCSLogFile) {
-        guard permitMutation(), canDownloadFile(file), let uuid = selectedUUID, canRead(uuid),
+    func downloadFile(_ file: GCSLogFile, directIP: String? = nil) {
+        guard permitMutation(), canDownloadFile(file, direct: directIP != nil), let uuid = selectedUUID, canRead(uuid),
               let candidate = files.first(where: { $0.id == file.id && $0.size == file.size }) else { return }
-        enqueueManually([candidate], uuid: uuid)
+        enqueueManually([candidate], uuid: uuid, directIP: directIP)
     }
 
-    private func enqueueManually(_ candidates: [GCSLogFile], uuid: String) {
+    private func enqueueManually(_ candidates: [GCSLogFile], uuid: String, directIP: String?) {
         guard !candidates.isEmpty else { return }
         beginBatchIfNeeded()
         // Selecting a known file does not complete a newer, interrupted fleet
@@ -1517,7 +1613,7 @@ final class GCSStore: ObservableObject {
         let currentHost = connectedHost ?? host, destination = downloadDirectory.path
         let clientID = collectionClientID ?? ""
         let selection = Set(candidates.map(\.id))
-        isBusy = true; statusMessage = "Préparation de la collecte…"
+        isBusy = true; errorMessage = nil; statusMessage = "Préparation de la collecte…"
         inventoryTask = Task { [weak self] in
             guard let self else { return }
             defer { inventoryTask = nil; updateBusy(); persist(); runQueue() }
@@ -1525,7 +1621,7 @@ final class GCSStore: ObservableObject {
                 try await requireDestination(URL(fileURLWithPath: destination, isDirectory: true))
                 try Task.checkCancellation()
                 let added = try await enqueue(candidates, uuid: uuid, host: currentHost, destination: destination,
-                                              clientID: clientID, manualPriority: true)
+                                              clientID: clientID, manualPriority: true, directIP: directIP)
                 if selectedUUID == uuid { selectedFileIDs.subtract(selection) }
                 // Adding a selection preserves an explicit queue pause.
                 statusMessage = added == 1 ? "Log prioritaire · démarrage dès qu’un créneau est disponible."
@@ -1618,6 +1714,51 @@ final class GCSStore: ObservableObject {
         statusMessage = "Collecte arrêtée · les transferts déjà envoyés à la GCS peuvent finir côté drone."
         persist()
     }
+    func clearQueue() async {
+        guard permitMutation(), canClearQueue else { return }
+        isStorageTransitioning = true
+        controlRevision &+= 1
+        defer { finishStorageTransition(); refreshQueueCounts() }
+        await persistenceTask?.value
+        guard !terminationRequested, !isBusy else { return }
+        do {
+            // Include retryable entries outside the displayed SQLite page.
+            let repository = queueRepository, current = queue, revision = queueRevision
+            let (updated, ids) = try await storageIO.perform {
+                let known = Set(current.map(\.id))
+                var jobs = current
+                if let repository {
+                    jobs.append(contentsOf: try repository.retryableTransfers().filter { !known.contains($0.id) })
+                }
+                var ids = Set<String>()
+                for i in jobs.indices where jobs[i].isPending || jobs[i].isRetryable {
+                    jobs[i].dismiss()
+                    ids.insert(jobs[i].id)
+                }
+                return (jobs, ids)
+            }
+            guard !terminationRequested, !isBusy, revision == queueRevision else {
+                throw AnalysisError.unavailable("La file a changé. Vérifiez les transferts avant de la vider.")
+            }
+            directRoutes.removeAll()
+            inventoryRetries.removeAll()
+            expectedInventoryUUIDs = []; completedInventoryUUIDs = []; inventoryFailures = [:]; inventoryErrors = []
+            selectedFileIDs = []
+            currentBatchID = UUID().uuidString; cachedFileCount = 0; destinationPreviewFileCount = nil
+            queue = updated
+            rebuildQueueIndexes()
+            dirtyTransferIDs.formUnion(ids)
+            isQueuePaused = false
+            configurationDirty = true; configurationRevision &+= 1
+            try await saveState(duringMaintenance: true)
+            errorMessage = nil
+            statusMessage = "File vidée. Les fichiers vérifiés et les copies partielles sont conservés."
+        } catch {
+            isQueuePaused = true
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func retryFailed() async {
         defer { refreshQueueCounts() }
         guard permitMutation() else { return }
@@ -1639,9 +1780,22 @@ final class GCSStore: ObservableObject {
         let candidates = queue.indices.filter { queue[$0].isRetryable && allowedUUIDs.contains(queue[$0].droneUUID) }
         guard !candidates.isEmpty else { return }
         beginBatchIfNeeded(preserveInventories: true)
+        let occupied = Set(queue.filter { $0.isPending || $0.isActive }.map(GCSLogLocation.init))
+        var newest: [GCSLogLocation: Int] = [:]
+        for i in candidates where queue[i].localPath == nil && queue[i].sha256 == nil {
+            let key = GCSLogLocation(queue[i])
+            if let previous = newest[key], queue[previous].size > queue[i].size { continue }
+            newest[key] = i
+        }
         var identities = Set(queue.filter { $0.isPending || $0.isActive }.map { GCSTransferSource($0) })
         var updated = queue
         for i in candidates {
+            let location = GCSLogLocation(updated[i])
+            if updated[i].localPath == nil && updated[i].sha256 == nil && (occupied.contains(location) || newest[location] != i) {
+                updated[i].dismiss()
+                dirtyTransferIDs.insert(updated[i].id)
+                continue
+            }
             let key = GCSTransferSource(updated[i])
             guard identities.insert(key).inserted else { continue }
             let interrupted = updated[i].state == "interrupted"
@@ -1649,10 +1803,11 @@ final class GCSStore: ObservableObject {
             updated[i].error = nil; updated[i].completedBytes = 0
             if !interrupted { updated[i].attemptCount = 0; updated[i].nextRetryAt = nil }
             updated[i].batchID = currentBatchID
-            updated[i].phase = nil; updated[i].phaseBytes = nil; updated[i].phaseTotal = nil
+            updated[i].phase = nil; updated[i].phaseBytes = nil; updated[i].phaseTotal = nil; updated[i].readback = nil
             dirtyTransferIDs.insert(updated[i].id)
         }
         queue = updated
+        rebuildQueueIndexes()
         isQueuePaused = false; statusMessage = "Reprise de la collecte demandée"; persist(); runQueue()
     }
 
@@ -1685,9 +1840,12 @@ final class GCSStore: ObservableObject {
         let jobs = GCSQueuePolicy.nextJobs(queue: updated, activeIDs: Set(transferTasks.keys), availableUUIDs: available, host: currentHost, limit: maxConcurrentDownloads).prefix(importCapacity)
         for id in jobs {
             guard let index = queueIDIndex[id] else { continue }
+            if !updated[index].isResumingDirect {
+                updated[index].completedBytes = 0; updated[index].readback = nil
+                updated[index].phase = nil; updated[index].phaseBytes = nil; updated[index].phaseTotal = nil
+            }
             updated[index].state = "downloading"; updated[index].error = nil
-            updated[index].completedBytes = 0; updated[index].nextRetryAt = nil
-            updated[index].phase = nil; updated[index].phaseBytes = nil; updated[index].phaseTotal = nil
+            updated[index].waitingForSize = nil; updated[index].nextRetryAt = nil
             transferRates.remove(id: id)
             dirtyTransferIDs.insert(id)
             // Reserve synchronously before a task can yield or discovery schedules more work.
@@ -1698,7 +1856,7 @@ final class GCSStore: ObservableObject {
         if retargeted || !jobs.isEmpty { persist() }
     }
     /// Conservative snapshot for the collector's destination-volume preflight.
-    /// Drone → GCS progress does not free local capacity; only HTTP bytes count.
+    /// Only HTTP or direct bytes actually received on the Mac free local capacity.
     /// Include old jobs targeting another directory: it may share the volume.
     /// This can overestimate if active jobs actually target different volumes.
     /// External writers can still consume space after this admission check.
@@ -1709,6 +1867,21 @@ final class GCSStore: ObservableObject {
             let (sum, overflow) = total.addingReportingOverflow(remaining)
             return overflow ? Int64.max : sum
         }
+    }
+
+    private func deferGrowingLog(_ event: GCSCollectorEvent, index: Int) -> Bool {
+        var item = queue[index]
+        guard item.deferGrowingLog(event) else { return false }
+        let context = InventoryContext(uuid: item.droneUUID, host: item.host, destination: item.destination)
+        if var items = inventorySnapshots[context],
+           let i = items.firstIndex(where: { $0.path == item.remotePath && !$0.isDownloaded && $0.size < item.size }) {
+            items[i] = GCSLogFile(path: item.remotePath, size: item.size)
+            rememberInventory(items, uuid: item.droneUUID, host: item.host, destination: item.destination)
+        }
+        queue[index] = item
+        rebuildQueueIndexes()
+        dirtyTransferIDs.insert(item.id)
+        return true
     }
 
     private func download(id: String, script: URL) async {
@@ -1738,9 +1911,14 @@ final class GCSStore: ObservableObject {
             let args = ["download", "--host", job.host, "--uuid", job.droneUUID,
                         "--remote", job.remotePath, "--size", String(job.size), "--destination", job.destination,
                         "--reserved-bytes", String(reservedBytes)] + (try transportArguments(for: job.host, downloading: true))
+                        + (try directArguments(for: job))
             for try await event in GCSProcessService.events(script: script, arguments: args, writerLibrary: library?.storageDirectory) {
                 try Task.checkCancellation()
-                if event.event == "error" { retryable = event.retryable == true; throw AnalysisError.engine(event.message ?? "Échec de la collecte.") }
+                if event.event == "error" {
+                    if deferGrowingLog(event, index: index) { return }
+                    retryable = event.retryable == true
+                    throw AnalysisError.engine(event.message ?? "Échec de la collecte.")
+                }
                 guard event.uuid == job.droneUUID, event.path == job.remotePath else { continue }
                 dirtyTransferIDs.insert(id)
                 var updated = queue[index]
@@ -1748,19 +1926,26 @@ final class GCSStore: ObservableObject {
                 switch event.event {
                 case "transfer_started":
                     updated.completedBytes = 0; transferRates.remove(id: id)
+                    updated.readback = nil
                     updated.phase = "drone"; updated.phaseBytes = 0; updated.phaseTotal = job.size
                     library?.diagnostics.record(.transferProgress, phase: .drone, correlation: diagnosticCorrelation, metrics: [.bytes: 0, .totalBytes: job.size])
                     updated.remoteBusyUntil = Date().addingTimeInterval(min(3600, max(300, event.timeoutSeconds ?? 300)) + 5)
                     save = true
                 case "transfer_finished": updated.remoteBusyUntil = nil; save = true
                 case "phase":
-                    if let phase = event.phase, ["drone", "http", "verification"].contains(phase) {
+                    if let phase = event.phase, ["drone", "http", "direct", "verification"].contains(phase) {
+                        updated.readback = job.directRequested == true ? event.readback : nil
                         updated.phase = phase; updated.phaseBytes = event.bytes; updated.phaseTotal = event.total
-                        if phase == "http" { updated.completedBytes = min(job.size, max(0, event.bytes ?? 0)) }
+                        if phase == "http" || phase == "direct" { updated.completedBytes = min(job.size, max(0, event.bytes ?? 0)) }
+                        if phase == "verification", updated.readback == true { updated.completedBytes = job.size }
                         library?.diagnostics.record(.transferProgress, phase: DiagnosticEvent.Phase(rawValue: phase), correlation: diagnosticCorrelation, metrics: [.bytes: event.bytes ?? 0, .totalBytes: event.total ?? job.size])
                     } else { changed = false }
                 case "progress":
                     updated.receiveProgress(phase: event.phase, bytes: event.bytes ?? 0, total: event.total)
+                    if event.phase == "drone", updated.phase == "drone", let busy = updated.remoteBusyUntil,
+                       let remaining = event.timeoutSeconds {
+                        updated.remoteBusyUntil = max(busy, Date().addingTimeInterval(min(3600, max(0, remaining)) + 5))
+                    }
                     if Date().timeIntervalSince(lastDiagnosticProgress) >= 5 {
                         lastDiagnosticProgress = Date()
                         library?.diagnostics.record(.transferProgress, phase: DiagnosticEvent.Phase(rawValue: updated.phase ?? ""), correlation: diagnosticCorrelation, metrics: [.bytes: event.bytes ?? 0, .totalBytes: event.total ?? job.size])
@@ -1787,12 +1972,15 @@ final class GCSStore: ObservableObject {
             // obligation before this worker releases its network/per-drone slot.
             retryable = false; diagnosticFailure = .storageUnavailable
             var finished = queue[index]
-            finished.state = autoImport ? "importing" : "downloaded"
-            if autoImport { finished.phase = "import" }
+            let shouldAnalyze = autoImport && finished.size <= GCSQueuePolicy.maxImportFileBytes
+            finished.state = shouldAnalyze ? "importing" : "downloaded"
+            if shouldAnalyze { finished.phase = "import" }
+            else if autoImport { finished.error = "Copie vérifiée sur ce Mac. L’analyse est limitée à 1 Gio par fichier." }
             queue[index] = finished
+            directRoutes[id] = nil
             dirtyTransferIDs.insert(id)
             try await saveState()
-            if !autoImport { await finishTransfer(job: job, analyzed: false) }
+            if !shouldAnalyze { await finishTransfer(job: finished, analyzed: false) }
         } catch {
             if Task.isCancelled {
                 library?.diagnostics.record(.transferCompleted, code: .cancelled, correlation: diagnosticCorrelation)
@@ -1882,6 +2070,7 @@ final class GCSStore: ObservableObject {
             }
         }
         statusMessage = analyzed ? "\(job.filename) récupéré et analysé" : "\(job.filename) récupéré"
+        if !analyzed, let note = job.error { statusMessage = "\(job.filename) · \(note)" }
     }
 
     func chooseDownloadDirectory() {
@@ -2077,8 +2266,11 @@ final class GCSStore: ObservableObject {
         for (index, item) in queue.enumerated() {
             ids[item.id] = index
             let source = GCSTransferSource(item)
-            if let previous = sources[source], queue[previous].isPending || queue[previous].isActive,
-               !item.isPending && !item.isActive { continue }
+            if let previous = sources[source] {
+                if item.isDismissed && !queue[previous].isDismissed { continue }
+                if queue[previous].isPending || queue[previous].isActive,
+                   !item.isPending && !item.isActive { continue }
+            }
             sources[source] = index
         }
         return (sources, ids)
