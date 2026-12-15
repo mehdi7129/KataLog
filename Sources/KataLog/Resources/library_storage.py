@@ -168,7 +168,7 @@ def check_gcs_payload_size(raw):
         raise CorruptLibraryStateError('File GCS incompatible : le payload dépasse la capacité du lecteur natif.')
 
 
-def gcs_rows(db):
+def gcs_rows(db, *, file_size=None):
     try:
         if db.execute('PRAGMA user_version').fetchone()[0] != 1:
             raise CorruptLibraryStateError('Version de file SQLite GCS non prise en charge.')
@@ -176,9 +176,15 @@ def gcs_rows(db):
         db.execute('SELECT batch_id,identity FROM batch_cache LIMIT 0')
         query = ('SELECT position,id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,'
                  'remote_busy_until, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END '
-                 'FROM transfers ORDER BY position')
+                 'FROM transfers')
+        params = (MAX_GCS_PAYLOAD_BYTES,)
+        if file_size is not None:
+            # During a single-file import, avoid decoding every historical job.
+            # Backup and restore always validate the complete queue.
+            query += ' WHERE size=?'
+            params += (file_size,)
         seen = set()
-        for position, *fields, raw in db.execute(query, (MAX_GCS_PAYLOAD_BYTES,)):
+        for position, *fields, raw in db.execute(query + ' ORDER BY position', params):
             check_gcs_payload_size(raw)
             job = json.loads(raw)
             validate_job(job, usb=False)

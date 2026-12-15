@@ -14,8 +14,9 @@ un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et ra
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
-Cette branche ajoute la [reprise des grands logs](#reprendre-un-grand-log)
-et la possibilité de [vider la file de téléchargement](#vider-la-file-de-téléchargement).
+Cette branche ajoute la [reprise des grands logs](#reprendre-un-grand-log),
+la possibilité de [vider la file de téléchargement](#vider-la-file-de-téléchargement)
+et l’affichage des [noms donnés aux Aqua en collecte](docs/STOCK-IDENTITY.md) sur la carte.
 Ces fonctions seront disponibles à partir de la **0.10.0**.
 
 ## Installer
@@ -153,11 +154,16 @@ files en pause et relie ces demandes aux fichiers vérifiés du ZIP.
 | Historique et clients | Retrouver un log, filtrer les appareils et organiser les analyses par client. |
 | Fiches de log | Lire la synthèse, les messages, les notes et les courbes batterie, GNSS et EKF. |
 | Alertes | Filtrer les messages et consulter leur sens, les vérifications proposées, les limites et les sources. |
-| Carte | Suivre les trajectoires et rechercher par lieu, coordonnées ou rayon. |
+| Carte | Voir le nom attribué au drone, suivre les trajectoires et rechercher par lieu, coordonnées ou rayon. |
 | Comparaison | Comparer le firmware et les paramètres de deux logs d’un même contrôleur. |
 | Favoris | Enregistrer les filtres utilisés régulièrement. |
 | Rapports | Exporter un HTML autonome, un JSON ou imprimer le rapport en PDF. |
 | Conservation | Archiver les sources, sauvegarder et restaurer la bibliothèque, réassocier des fichiers déplacés. |
+
+Pour nommer un Aqua, choisir **Identifier** dans **Collecte GCS** ou dans
+**Drones** si le drone est hors ligne. La carte et l’historique reprennent ce nom
+pour les anciens logs du même contrôleur dès que KataLog peut confirmer le lien.
+Aucun réimport n’est nécessaire.
 
 Les thèmes clair, sombre et système sont disponibles. Le **mode avancé** donne
 accès aux événements, paramètres, topics et mesures détaillées.

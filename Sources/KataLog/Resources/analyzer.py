@@ -753,6 +753,8 @@ def snapshot(db, stats=None):
         stats = json.loads(stored[0]) if stored else dict.fromkeys(("discovered", "imported", "unchanged", "duplicates", "failed"), 0)
     records = [(row[0], json.loads(row[1])) for row in db.execute('SELECT parser_version,summary FROM logs')]
     logs = [value for _, value in records]
+    from library_repository import attach_indexed_links
+    attach_indexed_links(db, logs)
     parsers = {value['id']: parser for parser, value in records}
     sources = {}
     for row in db.execute("SELECT log_id,path FROM sources ORDER BY path"):
@@ -1026,9 +1028,10 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                     atomic_json(progress, state)
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('lastImportStats',?)", (json.dumps(stats),))
         db.commit()
-        if skip_snapshot:
+        if skip_snapshot or verified is not None:
             import library_repository
-            library_repository.initialize(db)
+            library_repository.initialize(db, collected_log_id=verified[0] if verified else None)
+        if skip_snapshot:
             revision = int(db.execute("SELECT value FROM kl_meta WHERE key='revision'").fetchone()[0])
             result = {"schemaVersion": SCHEMA_VERSION, "generatedAt": utc_now(),
                       "sourceFolders": [row[0] for row in db.execute("SELECT path FROM folders ORDER BY path")],
@@ -1045,6 +1048,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
 
 
 def detail(log_id, database, output=None, read_only=False, revision=None):
+    import library_repository
     validate_outputs((output,), database=database, inputs=(__file__,))
     if not re.fullmatch(r"[a-f0-9]{64}", log_id):
         raise ValueError("Identifiant de contenu ULog invalide.")
@@ -1074,6 +1078,7 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
             attach_source_availability(result, sources, known_files)
             from library_clients import attach
             attach(db, result)
+            library_repository.attach_indexed_links(db, [result])
             if output:
                 atomic_json(output, result)
             return result
@@ -1185,8 +1190,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
             db.commit()
             # Detail writes enqueue event projections. Publish the derived
             # revision before handing back control to read-only fleet queries.
-            import library_repository
-            library_repository.initialize(db)
+            library_repository.initialize(db, collected_log_id=log_id)
+        library_repository.attach_indexed_links(db, [result])
         if output:
             atomic_json(output, result)
         return result

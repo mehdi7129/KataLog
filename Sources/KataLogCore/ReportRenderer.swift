@@ -161,7 +161,12 @@ public enum ReportRenderer {
                         out.append("<h4>\(label)</h4><p class=\"raw\">\(h(note.text))</p><p class=\"muted\">Créée le \(h(note.createdAt)) · modifiée le \(h(note.updatedAt))</p>")
                     }
                 }
-                if log.metadata["gcsUUID"] == nil && log.annotationKey.hasPrefix("gcs:") { out.append("<p class=\"muted\">Lien GCS local établi à partir des autres logs du même contrôleur. Cet UUID n’a pas été observé dans ce fichier ; les métadonnées source sont conservées.</p>") }
+                if log.metadata["gcsUUID"] == nil && log.annotationKey.hasPrefix("gcs:") {
+                    let evidence = log.annotationGCSSource == "collection"
+                        ? "de la copie vérifiée en collecte et de l’identifiant du contrôleur"
+                        : "des autres logs du même contrôleur"
+                    out.append("<p class=\"muted\">Lien GCS local établi à partir \(evidence). Les métadonnées source sont conservées.</p>")
+                }
                 let identityLabel = manifest.unavailableSections.contains("identity") ? "Identifiant anonymisé" : "SHA256"
                 out.append("<p>\(identityLabel) : <code>\(h(log.id))</code></p><ul class=\"coverage-list mono\">\(items(log.sourcePaths))</ul></div><div class=\"detail-box\"><h3>Contexte de l’enregistrement</h3>\(help("Durées de l’enregistrement", LibraryHelp.flightDuration))<p>Durée enregistrée : \(number(log.durationSeconds)) s. Temps déclaré en vol par le détecteur (landed=false) : \(log.flightSeconds.flatMap { $0.isFinite && $0 >= 0 && log.status != "error" ? number($0) + " s" : nil } ?? "non calculable").</p><p>Date issue de : \(h(log.dateSource)). Failsafe observé : \(log.failsafeObserved ? "oui" : "non repéré").</p><p class=\"muted\">Les durées et mesures portent sur la portion enregistrée.</p></div></div>")
                 if !log.issues.isEmpty { out.append("<div class=\"notice\"><h3>Qualité du fichier</h3><ul>\(items(log.issues))</ul></div>") }

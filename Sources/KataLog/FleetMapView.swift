@@ -654,7 +654,10 @@ struct FlightTrackMap: View {
                             .padding(.top, 95).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         nativeMap
-                            .id(mapRefreshID)
+                            // MapKit caches the accessibility title of a point
+                            // even after its annotation changes. Keep camera
+                            // state outside the map when refreshing the labels.
+                            .id([mapRefreshID.uuidString] + logs.map(\.displayName))
                             .overlay(alignment: .bottomLeading) {
                                 if mappedLogs.count < logs.count {
                                     Text("\(logs.count - mappedLogs.count) logs sans trajectoire")

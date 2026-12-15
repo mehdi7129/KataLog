@@ -41,7 +41,7 @@ def classification_key(message):
     return "text-v1:" + str(len(level.encode("utf-8"))) + ":" + level + " ".join(str(message.get("text", "")).split())
 
 
-def initialize(db):
+def initialize(db, *, collected_log_id=None):
     import library_clients, library_proximity
     library_clients.initialize(db)
     library_proximity.initialize(db)
@@ -198,6 +198,7 @@ def initialize(db):
         for identity, parser, summary in db.execute('SELECT log_id,parser_version,summary FROM flight_details'):
             project_events(db, identity, parser, summary)
         db.execute("DELETE FROM kl_dirty")
+        refresh_collection_links(db)
         db.execute("INSERT INTO kl_meta(key,value) VALUES('initialized','1')")
         db.execute("UPDATE kl_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
         db.commit()
@@ -235,7 +236,8 @@ def initialize(db):
                     db.execute('DELETE FROM kl_events WHERE log_id=?', (identity,))
                     db.execute('DELETE FROM kl_event_cache WHERE log_id=?', (identity,))
             db.execute("DELETE FROM kl_dirty WHERE log_id=?", (identity,))
-        if dirty:
+        links_changed = refresh_collection_links(db, collected_log_id)
+        if dirty or links_changed:
             if summaries_changed:
                 refresh_rollups(db)
                 refresh_presence(db, changed_definitions)
@@ -266,6 +268,98 @@ def initialize(db):
             db.execute("UPDATE kl_meta SET value=? WHERE key='projectionVersion'", (str(PROJECTION_VERSION),))
             db.execute("UPDATE kl_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
         db.commit()
+
+
+def collection_receipts(db, file_size=None):
+    """Read verified copies from the local queue, never from a path or a user label."""
+    from contextlib import closing
+    from library_storage import GCS_QUEUE, gcs_rows
+    database = db.execute('PRAGMA database_list').fetchone()[2]
+    if not database:
+        return None
+    queue = Path(database).parent / GCS_QUEUE
+    if queue.is_symlink() or not queue.is_file():
+        return None
+    receipts = {}
+    try:
+        with closing(sqlite3.connect(queue.as_uri() + '?mode=ro', uri=True, timeout=.25)) as reader:
+            reader.execute('PRAGMA trusted_schema=OFF')
+            for _, job in gcs_rows(reader, file_size=file_size):
+                # The collector persists "importing" after verifying the complete
+                # copy, before the scan publishes this very index.
+                if (job['state'] not in ('complete', 'importing', 'downloaded')
+                        or not job.get('sha256') or not job.get('localPath')
+                        or not 0 < job['size'] == job['completedBytes']):
+                    continue
+                key = (job['sha256'], job['size'])
+                identity = job['droneUUID'].upper()
+                if receipts.setdefault(key, identity) != identity:
+                    receipts[key] = None  # Two incompatible receipts for the same bytes.
+    except (OSError, sqlite3.Error, ValueError, RecursionError):
+        # The queue is optional. An unreadable queue must not block the library
+        # or publish a partial set of links.
+        return None
+    return receipts
+
+
+def collection_link(log, receipts):
+    metadata = log.get('metadata', {})
+    key = (log['id'], log.get('sizeBytes'))
+    if (key not in receipts or metadata.get('ver_hw') != 'SYSTORK_AQUADRONE'
+            or metadata.get('gcsUUID') or log.get('status') == 'error'):
+        return None, 'unavailable'
+    uuid = receipts[key]
+    if uuid and re.fullmatch(r'[0-9A-F]{24}', uuid) and uuid not in ('0' * 24, 'F' * 24):
+        controller = '000600000000' + bytes.fromhex(uuid)[::-1].hex()
+        if log['droneID'].lower() == controller == str(metadata.get('sys_uuid', '')).lower():
+            return uuid, 'collected'
+    # A contradiction for this file also prevents borrowing a sibling's link.
+    return None, 'collection-conflict'
+
+
+def refresh_collection_links(db, log_id=None):
+    """Backfill only derived links for Aqua controllers lacking dance_status.
+
+    A receipt and the exact manufacturer encoding must agree. Keep both the
+    recorded metadata and the annotation file intact. The normal controller
+    resolver handles older logs, conflicts, and user edits at query time.
+    """
+    eligible = """drone_id GLOB '000600000000*' AND ((gcs_status='unavailable' AND gcs_uuid IS NULL)
+                  OR gcs_status IN ('collected','collection-conflict'))"""
+
+    def candidate(digest):
+        row = db.execute('SELECT gcs_uuid,gcs_status,summary_projection FROM kl_logs WHERE id=? AND ' + eligible,
+                         (digest,)).fetchone()
+        if row:
+            return row[:2], json.loads(row[2])
+
+    if log_id is None:
+        if not db.execute('SELECT 1 FROM kl_logs WHERE ' + eligible + ' LIMIT 1').fetchone():
+            return False
+        receipts = collection_receipts(db)
+        if receipts is None:
+            return False
+        targets = {digest for digest, _ in receipts}
+        targets.update(row[0] for row in db.execute("SELECT id FROM kl_logs WHERE gcs_status IN ('collected','collection-conflict')"))
+        candidates = (candidate(digest) for digest in targets)
+    else:
+        # The navigation index is prepared once on startup. A later collection
+        # or detail refresh only needs to validate the file it just published.
+        current = candidate(log_id)
+        if not current:
+            return False
+        receipts = collection_receipts(db, current[1].get('sizeBytes'))
+        if receipts is None:
+            return False
+        candidates = (current,)
+    changes = []
+    for previous, log in filter(None, candidates):
+        link = collection_link(log, receipts)
+        if link != previous:
+            changes.append((*link, log['id']))
+    if changes:
+        db.executemany("UPDATE kl_logs SET gcs_uuid=?,gcs_status=? WHERE id=?", changes)
+    return bool(changes)
 
 
 def project_log(db, identity, summary, definition_cache=None):
@@ -572,8 +666,8 @@ def setup_query(db, scope, annotations, masks, event_levels=()):
     db.commit()
 
 
-IDENTITY = """CASE WHEN l.gcs_status<>'rejected' AND l.gcs_uuid IS NOT NULL THEN 'gcs:'||l.gcs_uuid
-                   WHEN l.gcs_status<>'rejected' AND links.uuid_count=1 THEN 'gcs:'||links.uuid
+IDENTITY = """CASE WHEN l.gcs_status NOT IN ('rejected','collected') AND l.gcs_uuid IS NOT NULL THEN 'gcs:'||l.gcs_uuid
+                   WHEN l.gcs_status NOT IN ('rejected','collection-conflict') AND links.uuid_count=1 THEN 'gcs:'||links.uuid
                    ELSE 'ulog:'||l.drone_id END"""
 LOG_JOINS = """ LEFT JOIN links ON links.drone_id=l.drone_id
                 LEFT JOIN names ON names.drone_id=l.drone_id
@@ -596,6 +690,40 @@ CTE = """WITH links AS (
                 ORDER BY n.date DESC,n.id DESC LIMIT 1) AS drone_name
             FROM controllers c
          ) """
+
+
+def attach_annotation_link(log, key, status):
+    """Return a local link separately from the ULog and its recorded metadata."""
+    metadata = log.get('metadata', {})
+    if metadata.get('gcsUUID') or metadata.get('gcsIdentityStatus') == 'rejected':
+        return
+    if status == 'collection-conflict':
+        log['annotationGCSSource'] = 'conflict'
+        log['annotationWarning'] = 'Identité de collecte contradictoire. Le log conserve son identité ULog.'
+    elif key.startswith('gcs:'):
+        log['annotationGCSUUID'] = key[4:]
+        log['annotationGCSSource'] = 'collection' if status == 'collected' else 'controller'
+
+
+def attach_indexed_links(db, logs):
+    """Restore the same link on opening a detail or a legacy snapshot offline."""
+    if not logs or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kl_meta'").fetchone():
+        return
+    if not db.execute("SELECT 1 FROM kl_meta WHERE key='projectionVersion' AND value=?", (str(PROJECTION_VERSION),)).fetchone():
+        return
+    if db.execute('SELECT 1 FROM kl_dirty LIMIT 1').fetchone():
+        return
+    wanted = {log['id']: log for log in logs if not log.get('metadata', {}).get('gcsUUID')}
+    if not wanted:
+        return
+    where = ' WHERE l.id=?' if len(wanted) == 1 else ''
+    rows = db.execute(CTE + ' SELECT l.id,l.drone_id,l.gcs_status,' + IDENTITY +
+                      ' FROM kl_logs l LEFT JOIN links ON links.drone_id=l.drone_id' + where,
+                      tuple(wanted) if where else ())
+    for digest, controller, status, key in rows:
+        log = wanted.get(digest)
+        if log and log['droneID'] == controller:
+            attach_annotation_link(log, key, status)
 
 
 def selection_clause(expression, field, value_expression='value'):
@@ -1067,8 +1195,7 @@ def _query_logs(db, request, scope, masks, statement, params, message_active,
             value['annotationWarning'] = 'Plusieurs identités GCS sont observées pour ce contrôleur ULog. Les logs sans preuve directe restent séparés.'
         elif row['uuid_count'] == 1 and row['canonical_stock'] and row['legacy_stock'] and row['canonical_stock'] != row['legacy_stock']:
             value['annotationWarning'] = f"Numéros locaux en conflit : GCS {row['canonical_stock']}, ULog {row['legacy_stock']}. Le numéro GCS est affiché ; les deux annotations sont conservées jusqu’à modification."
-        if row["annotation_key"].startswith("gcs:") and value.get("metadata", {}).get("gcsUUID") is None:
-            value["annotationGCSUUID"] = row["annotation_key"][4:]
+        attach_annotation_link(value, row['annotation_key'], row['gcs_status'])
         source_paths = [item[0] for item in db.execute("SELECT path FROM sources WHERE log_id=? ORDER BY path", (row["id"],))]
         known_files = {item['path']: item for item in db.execute("SELECT * FROM files WHERE path IN (SELECT path FROM sources WHERE log_id=?)", (row["id"],))}
         analyzer.attach_source_availability(value, source_paths, known_files)

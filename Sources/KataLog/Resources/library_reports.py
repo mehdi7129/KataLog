@@ -237,8 +237,7 @@ def _header(db, row, context):
     flight = value.get('flightSeconds')
     if not isinstance(flight, (int, float)) or isinstance(flight, bool) or not math.isfinite(flight) or flight < 0:
         value['flightSeconds'] = None
-    if row['annotation_key'].startswith('gcs:') and value.get('metadata', {}).get('gcsUUID') is None:
-        value['annotationGCSUUID'] = row['annotation_key'][4:]
+    repository.attach_annotation_link(value, row['annotation_key'], row['gcs_status'])
     annotations = context['query'].get('annotations', {})
     # Re-project captured annotations; never retain stale notes from cached JSON.
     for field in ('personalNote', 'droneNote'):

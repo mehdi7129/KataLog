@@ -223,6 +223,9 @@ L'association repose sur `dance_status.uuid` valide et stable lorsqu'il est
 présent. Conserver aussi `sys_uuid`, vérifier les contradictions et la provenance.
 Un format constructeur reconnu peut servir à contrôler la cohérence ; il ne
 constitue pas une règle universelle pour tout matériel ou firmware.
+Pour les Aqua sans ce champ, la [liaison locale](STOCK-IDENTITY.md) utilise
+la copie vérifiée en collecte et l’identifiant complet du contrôleur. Elle
+permet de retrouver le nom attribué au drone sur la carte, même hors ligne.
 Aucune liste d'identifiants réels n'est publiée.
 
 ## Recette

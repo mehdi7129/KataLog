@@ -219,6 +219,47 @@ final class FlightMapTests: XCTestCase {
     }
 
     @MainActor
+    func testMapUpdatesCollectedDroneNameWithoutChangingTheSelectedLog() async throws {
+        _ = NSApplication.shared
+        var log = try fixture(id: "collected", points: [point(time: 0)])
+        log.droneName = "Drone non identifié"
+        log.metadata["gcsIdentityStatus"] = "unavailable"
+        log.annotationGCSUUID = "100000000000000000000001"
+        log.annotationGCSSource = "collection"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = DroneAnnotationStore(url: root.appendingPathComponent("annotations.json"))
+        var selected: FlightLog?
+        func mapContent() -> FleetMapView {
+            FleetMapView(logs: [store.state.applying(to: log)]) { selected = $0 }
+        }
+        let host = NSHostingView(rootView: mapContent())
+        let window = mapWindow(host)
+        defer { window.close() }
+        let map = try await waitForMap(host, count: 1)
+        for name in ["Essai 01", "Essai 03", nil] {
+            try store.setStockNumber(name, forKey: log.annotationKey)
+            host.rootView = mapContent()
+            host.layoutSubtreeIfNeeded()
+            let expected = name.map { "Drone " + $0 } ?? log.droneName
+            let deadline = Date().addingTimeInterval(3)
+            func updated() -> (any MKAnnotation)? {
+                map.annotations.first { ($0.title ?? nil) == expected + " · " + log.date }
+            }
+            while updated() == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            let pin = try XCTUnwrap(updated())
+            let view = try XCTUnwrap(map.delegate?.mapView?(map, viewFor: pin))
+            XCTAssertTrue(view.accessibilityLabel()?.contains(expected) == true)
+            selected = nil
+            map.delegate?.mapView?(map, didSelect: view)
+            XCTAssertEqual(selected?.id, log.id)
+            XCTAssertEqual(selected?.displayName, expected)
+            XCTAssertEqual(selected?.annotationKey, log.annotationKey)
+        }
+    }
+
+    @MainActor
     func testNativeMapRestoresCameraAndStyleWhenReturningToTab() async throws {
         _ = NSApplication.shared
         let markers = [

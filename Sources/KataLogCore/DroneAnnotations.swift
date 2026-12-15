@@ -54,9 +54,22 @@ public struct DroneAnnotationState: Codable, Sendable {
         var result = log
         result.annotationGCSUUID = nil
         result.annotationWarning = nil
-        let observed = links[log.droneID] ?? []
-        let canPropagate = log.metadata["gcsIdentityStatus"] != "rejected"
-        if !canPropagate { result.annotationWarning = "Identité GCS rejetée dans ce log : aucune liaison déduite des autres enregistrements." }
+        var observed = links[log.droneID] ?? []
+        let collectionConflict = log.annotationGCSSource == "conflict" && log.metadata["gcsUUID"] == nil
+        let canPropagate = log.metadata["gcsIdentityStatus"] != "rejected" && !collectionConflict
+        // A paged view or detail window may contain only this log. Keep the
+        // index's evidence for it without promoting it to direct ULog evidence
+        // or migrating the user's annotations from a partial snapshot.
+        if canPropagate, log.metadata["gcsUUID"] == nil,
+           log.annotationGCSSource == "collection" || log.annotationGCSSource == "controller",
+           let uuid = log.annotationGCSUUID, GCSIdentity.isValid(uuid) {
+            observed.insert(uuid.uppercased())
+        }
+        if !collectionConflict && (!canPropagate || observed.count != 1 || log.metadata["gcsUUID"] != nil) {
+            result.annotationGCSSource = nil
+        }
+        if collectionConflict { result.annotationWarning = "Identité de collecte contradictoire. Le log conserve son identité ULog." }
+        else if !canPropagate { result.annotationWarning = "Identité GCS rejetée dans ce log : aucune liaison déduite des autres enregistrements." }
         else if observed.count == 1 { result.annotationGCSUUID = observed.first }
         else if observed.count > 1 {
             result.annotationWarning = "Plusieurs identités GCS sont observées pour ce contrôleur ULog. Les logs sans preuve directe restent séparés."

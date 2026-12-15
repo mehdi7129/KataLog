@@ -100,9 +100,11 @@ options privées distinctes. Cette fonctionnalité est disponible à partir de l
 - **Identifier ce drone** permet de saisir un numéro depuis la flotte GCS, même
   sans log, ou depuis une fiche de log. Les UUID enregistrés restent accessibles
   hors ligne. Le numéro est local, éditable et conservé au redémarrage.
-- L’association suit l’UUID GCS observé dans `dance_status` et vérifié, lorsqu’il
-  est disponible ; sinon elle reste attachée à l’identité ULog. Aucun numéro n’est
-  déduit d’un CSV et deux UUID portant le même numéro ne sont jamais fusionnés.
+- L’association utilise en priorité l’UUID GCS vérifié dans `dance_status`.
+  Pour un Aqua qui ne l’enregistre pas, KataLog peut aussi confirmer le lien
+  grâce à une copie vérifiée en collecte et à l’identifiant du contrôleur.
+  Si le lien reste incertain, l’identité ULog est conservée. Deux UUID portant
+  le même numéro restent distincts. Voir [les règles de rapprochement](STOCK-IDENTITY.md).
 - Les noms apparaissent dans l’historique, les filtres, la carte, la collecte et les
   exports. Le nom source et l’identité d’origine restent consultables.
 - Le **catalogue v3** propose **322 fiches** dans l’inspecteur

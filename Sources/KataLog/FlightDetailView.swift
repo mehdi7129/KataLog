@@ -611,6 +611,9 @@ struct FlightDetailView: View {
                     detailLine("Nom source", log.droneName)
                     detailLine("Identité contrôleur ULog", log.droneID)
                     if let gcs = log.metadata["gcsUUID"] { detailLine("Identité GCS vérifiée", gcs) }
+                    else if let gcs = log.annotationGCSUUID {
+                        detailLine(log.annotationGCSSource == "collection" ? "Identité GCS liée par la collecte" : "Identité GCS liée par le contrôleur", gcs)
+                    }
                     Button("Modifier le numéro du drone…") { editingIdentity = DroneIdentityTarget(log: log) }
                         .controlSize(.small).accessibilityIdentifier("flight.identifyFromSource")
                     detailLine("Taille", ByteCountFormatter.string(fromByteCount: log.sizeBytes, countStyle: .file))

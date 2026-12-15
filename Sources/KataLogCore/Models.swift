@@ -51,8 +51,10 @@ public struct FlightLog: Codable, Identifiable, Sendable {
     public var stockNumber: String? = nil
     public var clientID: String? = nil
     public var clientName: String? = nil
-    /// Local linkage derived from unique observed metadata, never written into source metadata.
+    /// Local linkage, never written into the ULog metadata.
     public var annotationGCSUUID: String? = nil
+    /// Only the library index can supply a collection receipt or a controller-wide link.
+    public var annotationGCSSource: String? = nil
     public var annotationWarning: String? = nil
     public var personalNote: PersonalNote? = nil
     public var droneNote: PersonalNote? = nil
