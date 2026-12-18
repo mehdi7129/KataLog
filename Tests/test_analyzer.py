@@ -229,8 +229,8 @@ class ImportTests(unittest.TestCase):
         unreadable.mkdir()
         def failing_walk(root, onerror, **kwargs):
             onerror(PermissionError(13, "fixture read denied", str(unreadable.resolve())))
-            yield str(self.source.resolve()), [], ["valid.ulg"]
-        with patch.object(analyzer.os, "walk", side_effect=failing_walk):
+            yield self.source.resolve(), ["valid.ulg"]
+        with patch.object(analyzer, "import_directories", side_effect=failing_walk):
             first = self.scan()
         self.assertEqual(first["importStats"]["imported"], 1)
         self.assertEqual(first["importStats"]["failed"], 1)

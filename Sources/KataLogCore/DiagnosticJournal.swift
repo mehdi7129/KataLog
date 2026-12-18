@@ -102,7 +102,7 @@ public struct DiagnosticEvent: Codable, Sendable, Equatable {
     public enum Metric: String, Codable, Sendable {
         case bytes, totalBytes, items, completedItems, retryAttempt, httpStatus, durationMs
     }
-    public enum Phase: String, Codable, Sendable { case drone, http, verification, analysis }
+    public enum Phase: String, Codable, Sendable { case drone, http, direct, verification, analysis }
 
     public let timestamp: Date
     public let elapsedMilliseconds: Int64

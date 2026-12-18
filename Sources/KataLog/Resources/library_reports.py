@@ -218,6 +218,10 @@ def _header(db, row, context):
                     for key in ('analysisRevision', 'parameters', 'parameterDetails', 'parameterChanges', 'topicDetails', 'telemetryFields', 'telemetryCatalogue',
                                 'telemetry', 'events', 'eventDictionary', 'eventCoverage', 'metadataDetails', 'dropouts', 'batteryDetails', 'gnssDetails'):
                         if key in candidate: value[key] = candidate[key]
+                    # Whole-flight fault counts must never leak excluded signals.
+                    if ('motorDiagnostics' in candidate and not context['messageActive']
+                            and not context['query'].get('maskedMessageKeys')):
+                        value['motorDiagnostics'] = candidate['motorDiagnostics']
                     if 'analysis_revisions' in tables:
                         revision = db.execute("SELECT id,log_id,kind,parser_version,analysis_sha256,created_at,size_bytes FROM analysis_revisions WHERE log_id=? AND kind='detail' AND parser_version=? AND analysis_sha256=?", (row['id'], cached[1], hashlib.sha256(cached[0].encode()).hexdigest())).fetchone()
                         if revision:
@@ -237,8 +241,7 @@ def _header(db, row, context):
     flight = value.get('flightSeconds')
     if not isinstance(flight, (int, float)) or isinstance(flight, bool) or not math.isfinite(flight) or flight < 0:
         value['flightSeconds'] = None
-    if row['annotation_key'].startswith('gcs:') and value.get('metadata', {}).get('gcsUUID') is None:
-        value['annotationGCSUUID'] = row['annotation_key'][4:]
+    repository.attach_annotation_link(value, row['annotation_key'], row['gcs_status'])
     annotations = context['query'].get('annotations', {})
     # Re-project captured annotations; never retain stale notes from cached JSON.
     for field in ('personalNote', 'droneNote'):

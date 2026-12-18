@@ -3,6 +3,20 @@ import XCTest
 @testable import KataLogCore
 
 final class ProcessLifetimeTests: XCTestCase {
+    func testImportDeadlineStopsTheOwnedHelperWithAnExplicitError() async throws {
+        let control = ProcessLifetime(grace: 0.05), process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["20"]
+        try control.run(process)
+        defer { control.cleanup() }
+        control.expireImport()
+        await Task.detached { ProcessLifetime.wait(for: process) }.value
+        XCTAssertFalse(process.isRunning)
+        XCTAssertThrowsError(try control.finish()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Durée maximale"))
+        }
+    }
+
     func testTerminationCancelsRegisteredHelpersAndClosesLaunchGateOnlyForOwnedRegistry() async throws {
         let registry = EngineOperationRegistry()
         let control = ProcessLifetime(grace: 0.1, registry: registry)

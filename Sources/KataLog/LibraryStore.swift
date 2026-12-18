@@ -20,6 +20,7 @@ final class LibraryStore: ObservableObject {
     private var startupRecoveryTask: Task<Void, Never>?
     var hasExternalActivity: () -> Bool = { false }
     var willMaintainLibrary: () async throws -> Void = {}
+    var flushForRestore: (() async throws -> URL?)?
     var willRestoreLibrary: () async throws -> Void = {}
     var didRestoreLibrary: () async throws -> Void = {}
     private var writerLease: LibraryWriterLease?
@@ -189,6 +190,8 @@ final class LibraryStore: ObservableObject {
         }
         if isStartupBlocked { recoverStartup() } else { reload() }
     }
+
+    func waitForStartupRecovery() async { await startupRecoveryTask?.value }
 
     /// No query, migration or collector write may interpret a partial swap as
     /// an empty library. The existing writer lease is inherited by the helper.

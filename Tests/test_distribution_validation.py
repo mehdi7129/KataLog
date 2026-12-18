@@ -315,19 +315,17 @@ class DistributionRecipeTests(unittest.TestCase):
                       SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False, SUAllowsAutomaticUpdates=False,
                       SUEnableSystemProfiling=False, SUEnableJavaScript=False, SUSignedFeedFailureExpirationInterval=0,
                       SUPublicEDKey=base64.b64encode(bytes(range(1, 33))).decode())
-        for architecture, suffix in (("arm64", ""), ("x86_64", "-intel")):
-            for channel in ("stable", "staging"):
-                active = dict(secure, KatalogArchitecture=architecture, KatalogUpdateChannel=channel,
-                              SUFeedURL="https://example.org/repository/updates/" + channel + suffix + "/appcast.xml")
-                with self.subTest(architecture=architecture, channel=channel):
-                    self.assertTrue(recipe.validate_update_info(active)["updatesEnabled"])
-                    wrong_architecture = "arm64" if architecture == "x86_64" else "x86_64"
-                    wrong_channel = "stable" if channel == "staging" else "staging"
-                    for change in (dict(KatalogArchitecture=wrong_architecture), dict(KatalogArchitecture=None),
-                                   dict(KatalogArchitecture="universal2"), dict(KatalogUpdateChannel=wrong_channel),
-                                   dict(SUFeedURL="https://example.org/appcast.xml")):
-                        with self.subTest(change=change), self.assertRaises(recipe.CheckError):
-                            recipe.validate_update_info(dict(active, **change))
+        for channel in ("stable", "staging"):
+            active = dict(secure, KatalogArchitecture="arm64", KatalogUpdateChannel=channel,
+                          SUFeedURL="https://example.org/repository/updates/" + channel + "/appcast.xml")
+            with self.subTest(channel=channel):
+                self.assertTrue(recipe.validate_update_info(active)["updatesEnabled"])
+                wrong_channel = "stable" if channel == "staging" else "staging"
+                for change in (dict(KatalogArchitecture="x86_64"), dict(KatalogArchitecture=None),
+                               dict(KatalogArchitecture="universal2"), dict(KatalogUpdateChannel=wrong_channel),
+                               dict(SUFeedURL="https://example.org/appcast.xml")):
+                    with self.subTest(change=change), self.assertRaises(recipe.CheckError):
+                        recipe.validate_update_info(dict(active, **change))
 
     def test_private_collection_settings_and_database_sidecars_are_rejected_even_inside_zip(self):
         with tempfile.TemporaryDirectory(prefix="katalog-private-artifact-fixture-") as directory:

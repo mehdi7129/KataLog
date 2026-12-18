@@ -195,12 +195,15 @@ if cmd=='inventory':
         with (root/'inventory-trace.jsonl').open('a') as trace:
             trace.write(json.dumps(dict(uuid=u,time=time.time()))+'\n')
     if mode=='slow-inventory': time.sleep(2)
+    if mode=='destination-cache':
+        while (pathlib.Path(arg('--destination'))/'hold-inventory').exists(): time.sleep(.01)
     if mode=='inventory-error' and u==ids[1]:
         emit('error',message='simulated missing inventory',retryable=False);sys.exit(1)
     files=[]
     for p in paths:
         local=(pathlib.Path(arg('--destination')) if mode=='destination-cache' else root)/(u+pathlib.Path(p).name+'.cache')
         item=dict(path=p,size=64,isDownloaded=local.exists())
+        if mode=='large': item['size']=1073741825
         if local.exists(): item.update(localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
         files.append(item)
     if mode=='empty-inventory': files=[]
@@ -219,6 +222,40 @@ else:
     count=root/(key+'.attempt');attempt=int(count.read_text())+1 if count.exists() else 1;count.write_text(str(attempt))
     fd=os.open(root/'trace.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600)
     os.write(fd,(json.dumps(dict(uuid=u,path=p,attempt=attempt,time=time.time(),host=arg('--host'),destination=arg('--destination'),reservedBytes=int(arg('--reserved-bytes'))))+'\n').encode());os.close(fd)
+    if mode=='large':
+        assert int(arg('--size'))==1073741825
+        emit('downloaded',uuid=u,path=p,bytes=int(arg('--size')),localPath=str(local),sha256='f'*64)
+        sys.exit(0)
+    if mode=='growing':
+        if arg('--size')=='64':
+            emit('error',reason='growing',uuid=u,path=p,bytes=128,retryable=False,message='size increased')
+            sys.exit(1)
+        assert arg('--size')=='128'
+        local.write_bytes(b'x'*128)
+        emit('downloaded',uuid=u,path=p,bytes=128,localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+        sys.exit(0)
+    if mode=='direct-readback':
+        assert list(map(int, arg('--direct-ip').split('.')))==[10, 1, 2, 3]
+        if attempt==1: emit('phase',uuid=u,path=p,bytes=64,total=64,phase='direct',readback=True)
+        emit('phase',uuid=u,path=p,bytes=0 if attempt==1 else 32,total=64,phase='verification',readback=True)
+        if attempt==1:
+            emit('progress',uuid=u,path=p,bytes=32,total=64,phase='verification')
+            emit('error',message='simulated readback timeout',retryable=True)
+            sys.exit(1)
+        emit('progress',uuid=u,path=p,bytes=48,total=64,phase='verification')
+        while not (root/'finish-readback').exists(): time.sleep(.02)
+        local.write_bytes(b'x'*64)
+        emit('downloaded',uuid=u,path=p,bytes=64,localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+        sys.exit(0)
+    if mode=='direct':
+        assert list(map(int, arg('--direct-ip').split('.')))==[10, 1, 2, 3] and '--tls-ca-der' not in sys.argv
+        emit('phase',uuid=u,path=p,bytes=0,total=64,phase='direct')
+        emit('progress',uuid=u,path=p,bytes=32,total=64,phase='direct')
+        while not (root/'resume-direct').exists(): time.sleep(.02)
+        emit('phase',uuid=u,path=p,bytes=64,total=64,phase='verification')
+        local.write_bytes(b'x'*64)
+        emit('downloaded',uuid=u,path=p,bytes=64,localPath=str(local),sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+        sys.exit(0)
     if mode=='delayed-start':
         deadline=time.monotonic()+8
         while not (root/'release-downloads').exists() and time.monotonic()<deadline: time.sleep(.02)
@@ -865,13 +902,14 @@ else:
     func testReadOnlyLibraryNeverStartsCollectionOrWritesGCSState() async throws {
         var initial = GCSCollectionState(downloadDirectory: "/private/tmp")
         initial.host = "localhost"; initial.allowedUUIDs = [first]; initial.autoImport = false
-        let (store, root) = try fixture(mode: "normal", initialState: initial, configure: false)
+        let (_, root) = try fixture(mode: "normal", initialState: initial, configure: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let writer = LibraryStore(storageDirectory: root)
         let reader = LibraryStore(storageDirectory: root)
         XCTAssertFalse(writer.isReadOnly)
         XCTAssertTrue(reader.isReadOnly)
         let original = try Data(contentsOf: root.appendingPathComponent("gcs-collection.json"))
+        let store = await GCSStore.open(in: root)
         store.attach(library: reader)
         store.connect(); await store.collectAll(); await store.retryFailed()
         store.setAllowed(uuid: second, allowed: true)
@@ -957,7 +995,7 @@ else:
         XCTAssertFalse(FileManager.default.fileExists(atPath: queueURL.path + "-wal"))
         let repository = try GCSQueueRepository(url: queueURL, readOnly: true)
         XCTAssertEqual(try repository.retryableTransfers().count, jobs.count)
-        let store = GCSStore(storageDirectory: target)
+        let store = await GCSStore.open(in: target)
         XCTAssertTrue(store.isQueuePaused)
         XCTAssertFalse(store.isConnected)
         await store.retryFailed()
@@ -973,6 +1011,50 @@ else:
             XCTAssertEqual(retained.nextRetryAt, original.nextRetryAt)
         }
         try await store.finishTermination()
+    }
+
+    func testEnrolledTLSGatewayCollectsOverBothChannelsAndBindsToHostAfterRestart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("katalog-tls-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let simulator = Process(), control = Pipe()
+        simulator.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        simulator.arguments = ["-B", tests.appendingPathComponent("gcs_tls_fixture.py").path, root.path]
+        simulator.standardInput = control
+        try simulator.run()
+        defer { try? control.fileHandleForWriting.close(); simulator.waitUntilExit() }
+        let ready = root.appendingPathComponent("ready.json")
+        try await waitUntil { FileManager.default.fileExists(atPath: ready.path) || !simulator.isRunning }
+        struct Ports: Decodable { let mqtt: Int; let https: Int; let ca: String }
+        let ports = try JSONDecoder().decode(Ports.self, from: Data(contentsOf: ready))
+        let collector = tests.deletingLastPathComponent().appendingPathComponent("Sources/KataLog/Resources/gcs_collect.py")
+        let store = GCSStore(storageDirectory: root, collector: collector)
+        store.host = "localhost"; store.autoImport = false
+        try store.configureTLS(certificate: URL(fileURLWithPath: ports.ca), mqttPort: ports.mqtt, httpsPort: ports.https)
+        store.connect()
+        try await waitUntil { store.canCollectAll }
+        await store.collectAll()
+        try await waitUntil { store.queue.first?.state == "downloaded" }
+        let job = try XCTUnwrap(store.queue.first)
+        let local = try XCTUnwrap(job.localPath)
+        XCTAssertTrue(local.contains("/GCS-TLS-"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: local + ".katalog.json"))) as? [String: Any])
+        let source = try XCTUnwrap(manifest["source"] as? [String: Any])
+        let peer = try XCTUnwrap(source["tlsPeer"] as? [String: Any])
+        XCTAssertEqual(peer["host"] as? String, "localhost")
+        XCTAssertEqual(peer["httpsPort"] as? Int, ports.https)
+        XCTAssertEqual(peer["mqttPort"] as? Int, ports.mqtt)
+        XCTAssertEqual(manifest["sha256"] as? String, job.sha256)
+        store.disconnect()
+        try await store.finishTermination()
+        let reopened = await GCSStore.open(in: root)
+        XCTAssertTrue(reopened.requireAuthenticatedPeer)
+        XCTAssertEqual(reopened.queue.first?.id, job.id)
+        reopened.host = "127.0.0.1"; reopened.connect()
+        XCTAssertFalse(reopened.isConnecting)
+        XCTAssertTrue(reopened.errorMessage?.contains("cet hôte") == true)
+        try await reopened.finishTermination()
     }
 
     func testStrictGCSConfigurationPersistsAndBlocksLegacyDiscovery() async throws {
@@ -1218,9 +1300,15 @@ else:
                        "Returning to a verified destination must not download the same logs again.")
     }
 
-    func testDestinationWithPartialCacheNeverReportsUpToDateAfterRestart() async throws {
+    private func destinationSettings(_ root: URL) throws -> GCSCollectionState {
+        try JSONDecoder().decode(GCSCollectionState.self, from: Data(contentsOf: root.appendingPathComponent("gcs-settings.json")))
+    }
+
+    private func partialCacheFixture() async throws -> (GCSStore, URL, URL) {
         let (store, root) = try fixture(mode: "destination-cache")
-        defer { store.stopCollection(); store.disconnect(); try? FileManager.default.removeItem(at: root) }
+        addTeardownBlock { @MainActor in
+            store.stopCollection(); store.disconnect(); try? FileManager.default.removeItem(at: root)
+        }
         let originalDestination = store.downloadDirectory
         try await waitUntil { store.canCollectAll }
         await store.collectAll()
@@ -1231,6 +1319,12 @@ else:
         try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: false)
         let cachedName = first + "a.ulg.cache"
         try FileManager.default.copyItem(at: originalDestination.appendingPathComponent(cachedName), to: partial.appendingPathComponent(cachedName))
+        return (store, root, partial)
+    }
+
+    func testDestinationWithPartialCacheNeverReportsUpToDateAfterRestart() async throws {
+        let (store, root, partial) = try await partialCacheFixture()
+        let batchBefore = try destinationSettings(root).currentBatchID
         try await store.setDownloadDirectory(partial)
         try await waitUntil { !store.isBusy && store.files.count == 2 }
         XCTAssertEqual(store.cachedFileCount, 1)
@@ -1238,11 +1332,65 @@ else:
         XCTAssertEqual(store.collectionFraction, 0)
         XCTAssertTrue(store.batchStatusMessage.contains("1 log à collecter"))
         XCTAssertEqual(store.files.filter { !$0.isDownloaded }.count, 1)
+        try await store.finishTermination()
+        let saved = try destinationSettings(root)
+        XCTAssertEqual(saved.downloadDirectory, partial.path)
+        XCTAssertNotEqual(saved.currentBatchID, batchBefore)
+        XCTAssertNotNil(saved.currentBatchID)
+        XCTAssertEqual(saved.cachedFileCount, 1)
+        XCTAssertEqual(saved.destinationPreviewFileCount, 2)
         let restored = GCSStore(storageDirectory: root)
+        XCTAssertEqual(restored.downloadDirectory.path, partial.path)
         XCTAssertEqual(restored.cachedFileCount, 1)
         XCTAssertEqual(restored.destinationPreviewFileCount, 2)
         XCTAssertEqual(restored.collectionFraction, 0)
         XCTAssertTrue(restored.batchStatusMessage.contains("à collecter"))
+    }
+
+    func testPartialDestinationCheckpointBeforeInventoryPublication() async throws {
+        let (store, root, partial) = try await partialCacheFixture()
+        let gate = partial.appendingPathComponent("hold-inventory")
+        try Data().write(to: gate)
+        let ids = Set(store.queue.map(\.id))
+        let previousBatch = try destinationSettings(root).currentBatchID
+        try await store.setDownloadDirectory(partial)
+        let saved = try destinationSettings(root)
+        let reopened = GCSStore(storageDirectory: root)
+        XCTAssertNotEqual(saved.currentBatchID, previousBatch)
+        XCTAssertNotNil(saved.currentBatchID)
+        XCTAssertEqual(reopened.downloadDirectory.path, partial.path)
+        XCTAssertEqual(saved.cachedFileCount, 0)
+        XCTAssertNil(saved.destinationPreviewFileCount)
+        XCTAssertEqual(reopened.cachedFileCount, 0)
+        XCTAssertNil(reopened.destinationPreviewFileCount)
+        XCTAssertEqual(reopened.collectionFraction, 0)
+        XCTAssertTrue(reopened.batchStatusMessage.contains("Collectez"))
+        XCTAssertEqual(Set(reopened.queue.map(\.id)), ids)
+        try FileManager.default.removeItem(at: gate)
+        try await waitUntil { !store.isBusy && store.destinationPreviewFileCount == 2 }
+        try await store.finishTermination()
+    }
+
+    func testFailedCacheWriteKeepsPreviewUnknownOnDisk() async throws {
+        let (store, root, partial) = try await partialCacheFixture()
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("gcs-queue.sqlite").path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let failure = "CREATE TRIGGER reject_cache BEFORE INSERT ON batch_cache BEGIN SELECT RAISE(ABORT, 'fixture write error'); END"
+        XCTAssertEqual(sqlite3_exec(connection, failure, nil, nil, nil), SQLITE_OK)
+        try await store.setDownloadDirectory(partial)
+        try await waitUntil { !store.isBusy && !store.inventoryErrors.isEmpty }
+        try await store.waitForPersistence()
+        let settings = try destinationSettings(root)
+        XCTAssertNil(settings.destinationPreviewFileCount)
+        XCTAssertEqual(settings.cachedFileCount, 0)
+        XCTAssertEqual(settings.downloadDirectory, partial.path)
+        let reopened = GCSStore(storageDirectory: root)
+        XCTAssertNil(reopened.destinationPreviewFileCount)
+        XCTAssertTrue(reopened.hasIncompleteInventory)
+        XCTAssertEqual(reopened.collectionFraction, 0)
+        XCTAssertFalse(reopened.batchStatusMessage.lowercased().contains("à jour"))
+        try await store.finishTermination()
     }
 
     func testUnchangedOrUnsavedDestinationKeepsCompletedProgress() async throws {
@@ -1582,6 +1730,10 @@ else:
         XCTAssertEqual(store.activeAnalysisCount, 0)
         XCTAssertEqual(store.queue.filter { $0.localPath != nil && $0.sha256 != nil }.count, 4)
         store.disconnect()
+        try await store.finishTermination()
+        let settings = try JSONDecoder().decode(GCSCollectionState.self,
+            from: Data(contentsOf: root.appendingPathComponent("gcs-settings.json")))
+        XCTAssertEqual(settings.queuePaused, true)
         var clients: [String?] = []
         let restored = GCSStore(storageDirectory: root, collector: root.appendingPathComponent("collector.py"), importer: { file, client in
             clients.append(client)

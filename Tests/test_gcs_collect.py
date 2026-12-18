@@ -177,7 +177,8 @@ class HTTPHandler(BaseHTTPRequestHandler):
 
 
 class Simulator:
-    def __init__(self):
+    def __init__(self, *, mqtt_tls=None, http_tls=None):
+        self.tls_contexts = (mqtt_tls, http_tls)
         self.fragment = True
         self.reject_subscription = self.traversal = self.raw = False
         self.grow = self.silent = self.redirect = False
@@ -192,7 +193,26 @@ class Simulator:
     def __enter__(self):
         self.mqtt = Server(("127.0.0.1", 0), BrokerHandler)
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), HTTPHandler)
-        for server in (self.mqtt, self.http):
+        for server, context in zip((self.mqtt, self.http), self.tls_contexts):
+            server.wire_prefixes = []
+            if context:
+                accept = server.get_request
+
+                def get_request(accept=accept, context=context, server=server):
+                    client, address = accept()
+                    try:
+                        client.settimeout(5)
+                        first_byte = client.recv(1, socket.MSG_PEEK)
+                        server.wire_prefixes.append(first_byte)
+                        # A plaintext fallback would succeed in the simulator and be visible here.
+                        if first_byte == b"\x16":
+                            client = context.wrap_socket(client, server_side=True)
+                        return client, address
+                    except BaseException:
+                        client.close()
+                        raise
+
+                server.get_request = get_request
             server.sim = self
             threading.Thread(target=server.serve_forever, daemon=True).start()
         self.port, self.http_port = self.mqtt.server_address[1], self.http.server_address[1]
@@ -205,6 +225,22 @@ class Simulator:
 
 
 class ValidationTests(unittest.TestCase):
+    def test_large_log_budget_extends_with_progress_and_keeps_a_hard_ceiling(self):
+        for window, rate in ((3600, 8192), (900, 65536)):
+            with patch.object(gcs.time, "monotonic", return_value=0) as clock:
+                expected = 740_000_000
+                budget = gcs.TransferBudget(window, expected, rate)
+                self.assertEqual(budget.deadline, window)
+                clock.return_value = window - 1
+                self.assertLessEqual(budget.advance(1), window + 1 / rate)
+                self.assertGreater(budget.advance(100_000_000), window)
+                self.assertLessEqual(budget.deadline - clock.return_value, window)
+                clock.return_value = expected / rate - 10
+                self.assertEqual(budget.advance(expected), expected / rate)
+                small = gcs.TransferBudget(window, 10_000, rate)
+                clock.return_value += 20
+                self.assertEqual(small.advance(10_000), small.start + window)
+
     def test_uuid_and_commands_are_strict(self):
         for value in (None, "", "*", "0" * 24, "F" * 24, UUID + "00"):
             with self.subTest(value=value), self.assertRaises(gcs.CollectionError):
@@ -501,9 +537,9 @@ class SimulatorTests(unittest.TestCase):
                 self.assertEqual(record["source"]["uuid"], event["uuid"])
 
     def test_manifest_commit_failure_recovers_without_another_transfer(self):
-        for failure in (OSError(errno.EIO, "manifest rename failed"), gcs.Cancelled("commit interrupted")):
+        for failure in (OSError(errno.EIO, "manifest publication failed"), gcs.Cancelled("commit interrupted")):
             with self.subTest(failure=type(failure).__name__), Simulator() as sim, tempfile.TemporaryDirectory() as directory:
-                with patch.object(gcs.os, "replace", side_effect=failure), self.assertRaises(type(failure)):
+                with patch.object(gcs, "publish_manifest", side_effect=failure), self.assertRaises(type(failure)):
                     self.collect(sim, directory)
                 target = Path(directory).resolve() / UUID / "2026-09-01/12_00_00.ulg"
                 pending = target.with_name(target.name + ".katalog.pending.json")
@@ -543,7 +579,7 @@ class SimulatorTests(unittest.TestCase):
 
     def test_recovery_preserves_manual_replacement_even_when_bytes_match(self):
         with Simulator() as sim, tempfile.TemporaryDirectory() as directory:
-            with patch.object(gcs.os, "replace", side_effect=OSError(errno.EIO, "manifest rename failed")), self.assertRaises(OSError):
+            with patch.object(gcs, "publish_manifest", side_effect=OSError(errno.EIO, "manifest publication failed")), self.assertRaises(OSError):
                 self.collect(sim, directory)
             target = Path(directory).resolve() / UUID / "2026-09-01/12_00_00.ulg"
             pending = target.with_name(target.name + ".katalog.pending.json")
@@ -650,6 +686,24 @@ class SimulatorTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).rglob("*.ulg")), [])
             self.assertEqual(list(Path(directory).rglob("*.part")), [])
 
+    def test_changed_size_only_reports_growth_for_a_larger_existing_log(self):
+        for actual, fragment in ((None, "absent"), (123, "diminué"), (gcs.MAX_LOG_BYTES + 1, "8 Gio")):
+            with self.assertRaisesRegex(gcs.CollectionError, fragment) as caught:
+                gcs.check_log_size(UUID, REMOTE, 456, actual)
+            self.assertNotIsInstance(caught.exception, gcs.LogGrowing)
+        with Simulator() as sim, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, str(SCRIPT), "download", "--host", "127.0.0.1",
+                                     "--port", str(sim.port), "--uuid", UUID, "--remote", REMOTE,
+                                     "--size", str(len(BODY) - 1), "--destination", directory],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            event = json.loads(result.stdout)
+            self.assertEqual((event["reason"], event["uuid"], event["path"], event["bytes"]),
+                             ("growing", UUID, REMOTE, len(BODY)))
+            self.assertFalse(event["retryable"])
+            self.assertEqual([topic for topic, _ in sim.requests], ["recv_mqtt_ftp_list_request"])
+            self.assertEqual(sim.http_requests, [])
+
     def test_cancel_after_partial_http_cleans_temporary_file(self):
         def interrupted(host, port, staging, part, size, callback, **unused):
             part.write_bytes(BODY[:20])
@@ -677,6 +731,14 @@ class SimulatorTests(unittest.TestCase):
         finally:
             left.close()
             right.close()
+
+    def test_gcs_interruption_explains_direct_option_without_downloading_partial(self):
+        with Simulator() as sim, tempfile.TemporaryDirectory() as directory:
+            sim.transfer_error = 2
+            with self.assertRaisesRegex(gcs.CollectionError, "code 2.*Téléchargement direct"):
+                self.collect(sim, directory)
+            self.assertEqual(sim.http_requests, [])
+            self.assertEqual(list(Path(directory).rglob("*.ulg")), [])
 
     def test_crc_failure_does_not_start_http(self):
         with Simulator() as sim, tempfile.TemporaryDirectory() as directory:

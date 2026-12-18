@@ -83,7 +83,9 @@ final class ReportExportTests: XCTestCase {
         try Data("original".utf8).write(to: source)
         try Data("previous".utf8).write(to: target)
         try Data("complete".utf8).write(to: stage)
-        try ReportExportService.atomicPublishFile(stage, to: target)
+        XCTAssertNil(try ReportExportService.atomicPublishFile(stage, to: target))
+        let permissions = try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o600)
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "complete")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "original")
     }

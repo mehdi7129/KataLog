@@ -855,6 +855,7 @@ struct LegacyWorkspaceView: View {
                 Text("t=\(String(format: "%.3f", occurrence.message.timestampSeconds)) s").monospacedDigit()
             }
             .font(.system(size: 10, weight: .medium)).foregroundStyle(palette.secondary)
+            if let motor = occurrence.message.motor { MotorLabel(motor: motor) }
             Text(occurrence.message.text)
                 .font(.system(size: 10, design: .monospaced)).lineSpacing(4)
                 .foregroundStyle(palette.primary).textSelection(.enabled)

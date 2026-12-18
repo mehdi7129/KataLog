@@ -320,6 +320,7 @@ struct DiagnosticView: View {
         switch phase {
         case .drone: "Drone → GCS"
         case .http: "GCS → Mac"
+        case .direct: "Drone → Mac"
         case .verification: "Validation du fichier"
         case .analysis: "Analyse du log"
         }

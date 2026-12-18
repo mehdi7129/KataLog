@@ -374,10 +374,11 @@ struct FlightAnalysisView: View {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text("\(message.level) · t = \(FlightUIFormat.seconds(message.timestampSeconds))")
                                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(style.alertColor(message.level))
+                                    if let motor = message.motor { MotorLabel(motor: motor, compact: true) }
                                     Text(message.text).font(.system(size: 11)).multilineTextAlignment(.leading)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain)
-                                .accessibilityLabel("Message \(message.level), \(FlightUIFormat.seconds(message.timestampSeconds)), \(message.text)")
+                                .accessibilityLabel("Message \(message.level), \(FlightUIFormat.seconds(message.timestampSeconds)), \(message.identifiedText)")
                         }
                         ForEach(events) { event in
                             DisclosureGroup("Événement \(event.eventID.description) · \(event.timeSeconds.map(FlightUIFormat.seconds) ?? "temps absent")") {
@@ -481,7 +482,7 @@ struct FlightAnalysisView: View {
     private func chooseExport(html: Bool) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [html ? .html : .json]
-        panel.nameFieldStringValue = "KataLog-releve.\(html ? "html" : "json")"
+        panel.nameFieldStringValue = FlightExportMetadata(log).filename(html: html, telemetry: true)
         panel.message = "Ce relevé conserve les points affichés et leur provenance. Les séries peuvent être réduites ; les échantillons originaux restent dans le fichier ULog."
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         exportError = nil; exportNotice = nil

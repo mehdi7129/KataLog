@@ -269,7 +269,7 @@ def stage(args):
     runner.parent.mkdir(parents=True, exist_ok=True); runner.write_text(SWIFT)
     (package / 'Package.swift').write_text('''// swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "KataLogNative06Benchmark", platforms: [.macOS(.v15)],
+let package = Package(name: "KataLogNative06Benchmark", platforms: [.macOS("27.0")],
  dependencies: [.package(path: %s)], targets: [
  .target(name:"KataLogCore", swiftSettings:[.unsafeFlags(["-enable-testing"])]),
  .target(name:"KataLog", dependencies:["KataLogCore", .product(name:"Sparkle", package:"Sparkle")], resources:[.copy("Resources")], swiftSettings:[.unsafeFlags(["-enable-testing"])]),

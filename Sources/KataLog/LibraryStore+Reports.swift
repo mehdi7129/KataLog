@@ -55,6 +55,7 @@ extension LibraryStore {
         let manifest = ReportScopeManifest.describing(captured, mode: selection == nil ? .full : .flight)
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
+            let data: Data
             if html {
                 let contents = ReportRenderer.cancellableHTML(captured,
                     manifest: manifest, isCancelled: { Task.isCancelled })
@@ -62,18 +63,20 @@ extension LibraryStore {
                 guard contents.utf8.count <= 10 * 1024 * 1024 else {
                     throw AnalysisError.engine("Ce relevé dépasse 10 Mio en HTML. Exportez le JSON intégral ou utilisez le rapport de bibliothèque avec données jointes.")
                 }
-                try contents.write(to: url, atomically: true, encoding: .utf8)
+                data = Data(contents.utf8)
             } else {
-                let contents = try ReportRenderer.json(captured, manifest: manifest)
-                try Task.checkCancellation()
-                try contents.write(to: url, options: .atomic)
+                data = try ReportRenderer.json(captured, manifest: manifest)
             }
+            try Task.checkCancellation()
+            let date = selection != nil && captured.logs.count == 1 ? FlightExportMetadata(captured.logs[0]).recordedAt : nil
+            let warning = try ReportExportService.publishDocument(data, to: url, recordedAt: date)
+            let message = warning ?? "Rapport exporté · \(url.lastPathComponent)"
+            await MainActor.run { self.statusMessage = message }
         }
         exportTask = task
         do { try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
         catch { if error is CancellationError { diagnosticFailure = .cancelled }; throw error }
         diagnosticCompleted = true
-        statusMessage = "Rapport exporté : \(url.lastPathComponent)"
     }
 
     func cancelExport() { statusMessage = "Annulation du rapport…"; exportTask?.cancel() }
@@ -137,7 +140,7 @@ extension LibraryStore {
         catch { if error is CancellationError { diagnosticFailure = .cancelled }; throw error }
         guard let result = lastReportExport else { throw AnalysisError.engine("Le rapport n’a pas été publié.") }
         diagnosticCompleted = true
-        statusMessage = "Rapport publié · \(result.logCount) logs · \(result.messageCount) messages · révision \(result.revision)."
+        statusMessage = result.permissionWarning ?? "Rapport publié · \(result.logCount) logs · \(result.messageCount) messages · révision \(result.revision)."
         return result
     }
 }

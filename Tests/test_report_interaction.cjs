@@ -25,6 +25,19 @@ function log(id, patch = {}) {
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 function ids(selected) { return plain(selected.map(item => item.log.id)); }
 
+test('a shared raw message retains its motor per log, including after filtering', () => {
+  const logs = ['E02','F02','G02'].map((name,i) => log(String(i), {messages:[
+    message(0,{text:'[uavcan:111:] Torqeedo: err:7 motor high current',groupKey:'overcurrent',motorLabel:'Moteur '+name+' · CAN 111'})
+  ]}));
+  const group = groupCounts(selectLogs(logs,filters())).get('overcurrent');
+  assert.equal(group.messages,3);
+  assert.deepEqual([...group.motors.get('0')],['Moteur E02 · CAN 111']);
+  assert.deepEqual([...group.motors.get('1')],['Moteur F02 · CAN 111']);
+  const selected = selectLogs(logs,filters({query:'g02'}));
+  assert.deepEqual(ids(selected),['2']);
+  assert.equal(groupCounts(selected).get('overcurrent').motors.has('0'),false);
+});
+
 test('reset retains every log, information message, repeated occurrence, and two identities sharing a number', () => {
   const logs = [
     log('one', { messages: [message(0), message(1), message(2, { level: 'INFO', isAlert: false, text: 'Boot complete', groupKey: 'boot', family: 'Système' })] }),

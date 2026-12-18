@@ -7,9 +7,14 @@ struct GCSCollectionView: View {
     @ObservedObject var store: GCSStore
     @ObservedObject var library: LibraryStore
     let dark: Bool
+    @State private var mqttPort = "1999"
+    @State private var httpsPort = "8080"
     @State private var droneSearch = ""
     @State private var fileSearch = ""
+    @State private var directDownload = false
+    @State private var droneIP = ""
     @State private var showTransfers = false
+    @State private var confirmClearQueue = false
     @State private var showInventories = false
     @State private var editingIdentity: DroneIdentityTarget?
 
@@ -20,6 +25,10 @@ struct GCSCollectionView: View {
         fleet.filter { droneSearch.isEmpty || [$0.uuid, library.annotations.displayName(forGCSUUID: $0.uuid)].contains { $0.localizedCaseInsensitiveContains(droneSearch) } }
     }
     private var selectedDrone: GCSDrone? { store.drones.first { $0.uuid == store.selectedUUID } }
+    private var directIP: String? {
+        directDownload && !store.requireAuthenticatedPeer ? droneIP.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+    private var addressIsValid: Bool { directIP.map(GCSStore.validDirectIP) ?? true }
     private var visibleFiles: [GCSLogFile] {
         store.files.filter { fileSearch.isEmpty || $0.path.localizedCaseInsensitiveContains(fileSearch) }
     }
@@ -42,10 +51,14 @@ struct GCSCollectionView: View {
     private var activeTransfer: GCSTransfer? {
         store.queue.first { ["downloading", "importing"].contains($0.state) }
     }
-    private var pendingCount: Int { store.queue.filter { ["queued", "retrying"].contains($0.state) }.count }
+    private var hasPendingTransfers: Bool { store.queue.contains(where: \.isPending) }
     private var retryCount: Int { store.retryableCount }
+    private var visibleTransfers: [GCSTransfer] {
+        let queue = store.queue
+        return queue.contains(where: \.isDismissed) ? queue.filter { !$0.isDismissed } : queue
+    }
     private var hasPausableWork: Bool {
-        pendingCount > 0 || activeTransfer != nil || store.pendingInventoryRetryCount > 0 || store.isRetryingInventory
+        hasPendingTransfers || activeTransfer != nil || store.pendingInventoryRetryCount > 0 || store.isRetryingInventory
     }
 
     var body: some View {
@@ -71,6 +84,14 @@ struct GCSCollectionView: View {
         }
         .sheet(item: $editingIdentity) { target in DroneNumberEditor(target: target, store: library.annotations) }
         .sheet(isPresented: $showInventories) { inventorySheet }
+        .alert("Vider la file de téléchargement ?", isPresented: $confirmClearQueue) {
+            Button("Annuler", role: .cancel) {}
+            Button("Vider la file", role: .destructive) { Task { await store.clearQueue() } }
+        } message: {
+            Text("Les demandes en attente, arrêtées ou en échec seront retirées pour tous les drones. Les fichiers téléchargés et les copies partielles resteront sur le Mac.")
+        }
+        .onChange(of: store.selectedUUID) { _, _ in directDownload = false; droneIP = "" }
+        .onChange(of: store.requireAuthenticatedPeer) { _, _ in directDownload = false; droneIP = "" }
         .onAppear { updateClientDestination() }
         .onChange(of: library.views.state.activeScope.clientID) { _, _ in updateClientDestination() }
     }
@@ -155,7 +176,7 @@ struct GCSCollectionView: View {
             .accessibilityLabel("Progression du transfert")
             .accessibilityValue(store.countsReadMessage ?? (progress.totalCount > 0 ? "\(Int(fraction * 100)) pour cent, \(progress.completedCount) fichiers vérifiés sur \(progress.totalCount)" : "\(Int(fraction * 100)) pour cent, \(store.cachedFileCount) logs déjà présents et vérifiés"))
             .accessibilityIdentifier("gcs.batchProgress")
-            .help("La progression suit Drone → GCS, puis GCS → Mac, en tenant compte de la taille des fichiers. 100 % signifie que tous les fichiers de cette collecte sont vérifiés. Les octets affichés comptent uniquement la copie reçue sur ce Mac.")
+            .help("La progression tient compte de la taille des logs et des étapes du transfert, y compris la relecture en direct. Seule la copie reçue sur ce Mac est comptée dans les octets.")
 
             HStack(alignment: .center, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -173,6 +194,12 @@ struct GCSCollectionView: View {
                     }
                 }
                 Spacer(minLength: 6)
+                if store.hasClearableWork {
+                    action("Vider la file", symbol: "trash") { confirmClearQueue = true }
+                        .disabled(!store.canClearQueue)
+                        .help(store.isBusy ? "Arrêtez d’abord la collecte en cours." : "Retirer les demandes en attente ou en échec, sans effacer les fichiers.")
+                        .accessibilityIdentifier("gcs.clearQueue")
+                }
                 if store.isQueuePaused && hasPausableWork {
                     action("Reprendre", symbol: "play.fill") { store.resumeQueue() }
                         .disabled(!store.isConnected || mutationsBlocked)
@@ -193,7 +220,7 @@ struct GCSCollectionView: View {
             .font(.system(size: 10)).foregroundStyle(palette.secondary)
             HStack(alignment: .top, spacing: 8) {
                 BentoIcon(symbol: "info.circle", size: 13)
-                Text("Drone → GCS · GCS → Mac · 100 % = tous les fichiers vérifiés")
+                Text("Via la GCS ou directement du drone au Mac · 100 % = tous les fichiers vérifiés")
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(.system(size: 10)).foregroundStyle(palette.secondary)
@@ -276,7 +303,36 @@ struct GCSCollectionView: View {
                 set: { store.chooseAuthenticatedGCS($0) }
             ))
             .disabled(mutationsBlocked || store.isConnected || store.isConnecting || store.isBusy)
-            .help("Bloque la connexion au protocole Drotek actuel. Utilisez le mode historique sur un réseau de confiance.")
+            .help("Vérifie l’identité de la GCS sur les connexions MQTT et HTTPS.")
+
+            if store.requireAuthenticatedPeer {
+                HStack {
+                    TextField("Port MQTT TLS", text: $mqttPort).frame(maxWidth: 96)
+                    TextField("Port HTTPS", text: $httpsPort).frame(maxWidth: 96)
+                    Button("Choisir l’autorité TLS…") {
+                        guard let mqtt = Int(mqttPort), let https = Int(httpsPort) else {
+                            store.errorMessage = "Saisissez les ports MQTT et HTTPS (1 à 65535)."; return
+                        }
+                        let panel = NSOpenPanel()
+                        panel.title = "Autorité de confiance pour " + store.host
+                        panel.prompt = "Utiliser ce certificat"
+                        panel.canChooseDirectories = false
+                        guard panel.runModal() == .OK, let url = panel.url else { return }
+                        do { try store.configureTLS(certificate: url, mqttPort: mqtt, httpsPort: https) }
+                        catch { store.errorMessage = error.localizedDescription }
+                    }
+                }
+                .disabled(mutationsBlocked || store.isConnected || store.isConnecting || store.isBusy)
+                .onAppear {
+                    if let peer = store.transportTrust.endpoint {
+                        mqttPort = String(peer.mqttPort); httpsPort = String(peer.httpsPort)
+                    }
+                }
+                if let peer = store.transportTrust.endpoint {
+                    Text("Autorité configurée pour \(peer.host) · MQTT TLS \(peer.mqttPort) · HTTPS \(peer.httpsPort)")
+                        .font(.caption).textSelection(.enabled)
+                }
+            }
 
             Text("\(store.drones.filter(\.isOnline).count) drones disponibles · lecture des logs uniquement")
                 .font(.system(size: 11)).foregroundStyle(palette.secondary)
@@ -327,7 +383,7 @@ struct GCSCollectionView: View {
             action("Ouvrir", symbol: "arrow.up.forward.square") { store.revealDownloads() }
                 .accessibilityIdentifier("gcs.revealDownloads")
             action("Changer", symbol: "folder.badge.gearshape") { store.chooseDownloadDirectory() }
-                .disabled(store.isCollectionBusy || pendingCount > 0 || mutationsBlocked)
+                .disabled(store.isCollectionBusy || hasPendingTransfers || mutationsBlocked)
                 .accessibilityIdentifier("gcs.chooseDirectory")
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -366,7 +422,7 @@ struct GCSCollectionView: View {
             rule.padding(.vertical, 3)
             collectionFact("Déjà collectés", value: "\(store.cachedFileCount) logs vérifiés")
             collectionFact("Fichiers originaux", value: "Conservés sur les drones")
-            if !store.queue.isEmpty {
+            if store.queue.contains(where: { !$0.isDismissed }) || retryCount > 0 {
                 rule.padding(.vertical, 3)
                 transferCard
             }
@@ -489,7 +545,7 @@ struct GCSCollectionView: View {
                     Text(library.annotations.displayName(forGCSUUID: drone.uuid))
                         .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let transfer {
-                        Text("\(transfer.filename) · \(transfer.state == "downloading" ? phaseLabel(transfer.phase) : stateLabel(transfer.state))")
+                        Text("\(transfer.localFilename) · \(transfer.state == "downloading" ? phaseLabel(transfer.phase) : stateLabel(transfer.state))")
                             .font(.system(size: 10)).foregroundStyle(stateColor(transfer.state)).lineLimit(2)
                     } else {
                         Text("Firmware \(drone.firmware.isEmpty ? "inconnu" : drone.firmware)")
@@ -606,6 +662,10 @@ struct GCSCollectionView: View {
             }
             .padding(20)
             rule
+            if !store.requireAuthenticatedPeer {
+                directDownloadOptions
+                rule
+            }
             if !canReadSelectedDrone {
                 message(selectedDrone?.armed == true ? "Ce drone est armé. La collecte est suspendue." : "Reconnectez ce drone pour actualiser ou collecter ses logs.", symbol: "pause.circle", color: palette.amber)
                     .padding(16)
@@ -662,6 +722,11 @@ struct GCSCollectionView: View {
                     .lineLimit(1).truncationMode(.middle).help(file.path)
                 Text(file.dateFolder).font(.system(size: 10)).foregroundStyle(palette.secondary)
                     .lineLimit(1).truncationMode(.middle)
+                if file.isDownloaded, let local = file.localPath, (local as NSString).lastPathComponent != file.filename {
+                    Text("Sur ce Mac · \((local as NSString).lastPathComponent)")
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(local)
+                }
                 if let transfer, !file.isDownloaded {
                     Text(transfer.state == "downloading" ? phaseLabel(transfer.phase) : stateLabel(transfer.state))
                         .font(.system(size: 10)).foregroundStyle(stateColor(transfer.state))
@@ -683,18 +748,21 @@ struct GCSCollectionView: View {
                 Text(bytes(file.size)).font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(palette.secondary)
                 if file.isDownloaded {
-                    statusDot("Déjà collecté", color: palette.mint)
+                    statusDot(file.size > GCSQueuePolicy.maxImportFileBytes ? "Vérifié · analyse limitée à 1 Gio" : "Déjà collecté", color: palette.mint)
                 } else if let transfer, transfer.isActive {
                     statusDot(transfer.state == "importing" ? "Analyse en cours" : "En cours", color: palette.mint)
-                } else if let transfer, transfer.isPending && transfer.manualPriority == true {
+                } else if let transfer, transfer.isPending && transfer.manualPriority == true &&
+                            !store.canDownloadFile(file, direct: directIP != nil) {
                     statusDot("Prioritaire", color: palette.mint)
+                } else if directIP != nil && file.size > UInt32.max {
+                    Text("Utilisez la GCS (≥ 4 Gio)").font(.system(size: 10)).foregroundStyle(palette.amber)
                 } else {
-                    action(transfer?.isPending == true ? "Prioriser" : "Télécharger", symbol: "arrow.down.to.line") {
-                        store.downloadFile(file)
+                    action(directIP != nil ? "En direct" : transfer?.isPending == true ? "Prioriser" : "Télécharger", symbol: "arrow.down.to.line") {
+                        store.downloadFile(file, directIP: directIP)
                     }
-                    .disabled(!store.canDownloadFile(file))
+                    .disabled(!addressIsValid || !store.canDownloadFile(file, direct: directIP != nil))
                     .help("Télécharger ce fichier avant les fichiers en attente, sans interrompre les transferts en cours.")
-                    .accessibilityLabel("\(transfer?.isPending == true ? "Prioriser" : "Télécharger") \(file.filename)")
+                    .accessibilityLabel("\(directIP != nil ? "Télécharger en direct" : transfer?.isPending == true ? "Prioriser" : "Télécharger") \(file.filename)")
                     .accessibilityIdentifier("gcs.download.\(file.id)")
                 }
             }
@@ -702,6 +770,31 @@ struct GCSCollectionView: View {
         .foregroundStyle(palette.primary).padding(.horizontal, 20).padding(.vertical, 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gcs.log.\(file.id)")
+    }
+
+    private var directDownloadOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Toggle("Téléchargement direct", isOn: $directDownload).toggleStyle(.switch).controlSize(.small)
+                    .accessibilityIdentifier("gcs.direct")
+                if directDownload {
+                    TextField("IPv4 du drone", text: $droneIP)
+                        .textFieldStyle(.roundedBorder).frame(width: 160)
+                        .accessibilityIdentifier("gcs.directIP")
+                    Text("TCP 5760").foregroundStyle(palette.secondary)
+                } else {
+                    Text("Pour les longues copies interrompues par la GCS.").foregroundStyle(palette.secondary)
+                }
+            }
+            if directDownload {
+                Text(!addressIsValid && !droneIP.isEmpty ? "Saisissez une IPv4 privée sans port."
+                     : "Drone désarmé, réseau local de confiance. Lecture seule sans chiffrement, avec reprise et vérification par CRC ou relecture.")
+                    .foregroundStyle(!addressIsValid && !droneIP.isEmpty ? palette.amber : palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private var inventoryHeading: some View {
@@ -730,8 +823,8 @@ struct GCSCollectionView: View {
             action("Actualiser", symbol: "arrow.clockwise") { store.refreshInventory() }
                 .disabled(!store.canRefreshInventory)
                 .accessibilityIdentifier("gcs.refreshInventory")
-            action("Ajouter à la file", symbol: "text.badge.plus", primary: true) { store.enqueueSelected() }
-                .disabled(!store.canEnqueueSelected)
+            action("Ajouter à la file", symbol: "text.badge.plus", primary: true) { store.enqueueSelected(directIP: directIP) }
+                .disabled(!addressIsValid || !(directIP != nil ? store.canEnqueueDirectSelection : store.canEnqueueSelected))
                 .help("Donner la priorité aux fichiers sélectionnés après les transferts en cours.")
                 .accessibilityIdentifier("gcs.enqueue")
         }
@@ -739,11 +832,12 @@ struct GCSCollectionView: View {
     }
 
     private var transferCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let transfers = visibleTransfers
+        return VStack(alignment: .leading, spacing: 12) {
             DisclosureGroup(isExpanded: $showTransfers) {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(store.queue.reversed()) { transfer in
+                        ForEach(transfers.reversed()) { transfer in
                             rule
                             transferRow(transfer)
                         }
@@ -753,7 +847,7 @@ struct GCSCollectionView: View {
             } label: {
                 HStack(spacing: 8) {
                     BentoIcon(symbol: "list.bullet.rectangle", size: 15)
-                    Text("File détaillée et erreurs · \(store.queue.count)")
+                    Text("File détaillée et erreurs · \(transfers.count)")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.primary)
                 }
             }
@@ -776,7 +870,7 @@ struct GCSCollectionView: View {
             Image(systemName: transferSymbol(transfer.state))
                 .font(.system(size: 17)).foregroundStyle(stateColor(transfer.state))
             VStack(alignment: .leading, spacing: 5) {
-                Text(transfer.filename).font(.system(size: 12, weight: .medium, design: .monospaced))
+                Text(transfer.localFilename).font(.system(size: 12, weight: .medium, design: .monospaced))
                 Text(library.annotations.displayName(forGCSUUID: transfer.droneUUID)).font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.secondary)
                 if transfer.attemptCount > 1 {
                     Text("Tentative \(transfer.attemptCount)").font(.system(size: 10)).foregroundStyle(palette.secondary)
@@ -827,6 +921,7 @@ struct GCSCollectionView: View {
         switch phase {
         case "drone": "Drone → GCS"
         case "http": "GCS → Mac"
+        case "direct": "Drone → Mac"
         case "verification": "Vérification"
         default: "Préparation"
         }

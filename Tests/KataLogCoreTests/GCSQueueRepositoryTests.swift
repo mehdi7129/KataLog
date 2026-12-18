@@ -18,6 +18,37 @@ final class GCSQueueRepositoryTests: XCTestCase {
         return item
     }
 
+    func testDirectCopyAndReadbackKeepSeparateProgressThroughRetryAndSQLiteReopen() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("queue.sqlite")
+        let writer = try GCSQueueRepository(url: url)
+        try writer.migrateLegacy([])
+        var item = job(1, state: "downloading")
+        item.directRequested = true; item.readback = true; item.phaseTotal = 100
+        func verify(_ bytes: Int64, _ fraction: Double) throws {
+            _ = try writer.saveTransfers([item])
+            let reader = try GCSQueueRepository(url: url, readOnly: true)
+            let actual = try reader.batchProgress(id: "batch")
+            XCTAssertEqual(actual.completedBytes, bytes)
+            XCTAssertEqual(actual.fraction, fraction, accuracy: 0.0001)
+            XCTAssertEqual(try XCTUnwrap(reader.transfer(id: item.id)).workFraction, fraction, accuracy: 0.0001)
+        }
+        item.phase = "direct"; item.completedBytes = 40
+        try verify(40, 0.2)
+        item.state = "retrying"
+        try verify(40, 0.2)
+        item.state = "downloading"; item.completedBytes = 100
+        try verify(100, 0.5)
+        item.phase = "verification"; item.phaseBytes = 48
+        try verify(100, 0.74)
+        item.state = "retrying"
+        try verify(100, 0.74)
+        item.state = "downloading"; item.phaseBytes = 100
+        try verify(100, 0.99)
+        item.state = "downloaded"
+        try verify(100, 1)
+    }
+
     func testRecoveredQueueCountsMatchOrdinaryOverlayAndLeaveSQLiteUnchanged() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("queue.sqlite")
@@ -167,14 +198,15 @@ final class GCSQueueRepositoryTests: XCTestCase {
             ("downloading", "active"), ("importing", "active"),
             ("downloaded", "success"), ("complete", "success"),
             ("failed", "failed"), ("interrupted", "failed"), ("stopped", "stopped"),
+            ("dismissed", "dismissed"),
             ("future' OR 1=1;--", "unknown"), ("", "unknown")
         ]
         let phases: [(String?, Double)] = [
-            (nil, 0.4), ("drone", 0.15), ("http", 0.7), ("verification", 0.4),
+            (nil, 0.4), ("drone", 0.15), ("http", 0.7), ("direct", 0.4), ("verification", 0.4),
             ("verified", 0.4), ("import", 0.4), ("future-phase", 0.4), ("", 0.4)
         ]
         XCTAssertEqual(Set(GCSTransferState.allCases.map(\.rawValue)), Set(states.filter { $0.1 != "unknown" }.map(\.0)))
-        XCTAssertEqual(Set(GCSTransferPhase.allCases.map(\.rawValue)), ["drone", "http", "verification", "verified", "import"])
+        XCTAssertEqual(Set(GCSTransferPhase.allCases.map(\.rawValue)), ["drone", "http", "direct", "verification", "verified", "import"])
         var items: [GCSTransfer] = []
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         for (state, category) in states {

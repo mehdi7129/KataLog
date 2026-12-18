@@ -4,6 +4,225 @@ import KataLogCore
 @testable import KataLog
 
 extension GCSStoreTests {
+    func testDirectReadbackRetriesWithoutLosingBytesOrCountingTheSecondPassTwice() async throws {
+        let (store, root) = try fixture(mode: "direct-readback")
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await waitUntil { store.canSelectDrone(uuid: self.first) }
+        await store.selectDrone(first)
+        try await waitUntil { !store.isBusy && store.files.count == 2 }
+        let address = [10, 1, 2, 3].map(String.init).joined(separator: ".")
+        store.downloadFile(try XCTUnwrap(store.files.first), directIP: address)
+        try await waitUntil { store.queue.first?.isResumingDirect == true && store.countsAreCurrent }
+        XCTAssertEqual(store.batchProgress.fraction, 0.75)
+        XCTAssertEqual(store.batchProgress.completedBytes, 64)
+        XCTAssertEqual(store.batchProgress.completedCount, 0)
+        try await waitUntil { store.queue.first?.phaseBytes == 48 && store.countsAreCurrent }
+        XCTAssertTrue(store.batchStatusMessage.contains("75 %"))
+        XCTAssertEqual(store.batchProgress.fraction, 0.875)
+        XCTAssertEqual(store.batchProgress.completedBytes, 64)
+        try Data().write(to: root.appendingPathComponent("finish-readback"))
+        try await waitUntil { !store.isBusy && store.batchProgress.completedCount == 1 }
+        XCTAssertEqual(store.batchProgress.fraction, 1)
+        XCTAssertEqual(try manualTransferTrace(root).count, 2)
+    }
+
+    func testLargeVerifiedFileStaysDownloadedAndIsNotRescheduledForUnsupportedAnalysis() async throws {
+        let (store, root) = try fixture(mode: "large", importer: { _, _ in
+            XCTFail("An import over the analyzer limit cannot be scheduled.")
+            return .empty
+        })
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        store.autoImport = true
+        try await waitUntil { store.canSelectDrone(uuid: self.first) }
+        await store.selectDrone(first)
+        try await waitUntil { !store.isBusy && store.files.count == 2 }
+        store.downloadFile(try XCTUnwrap(store.files.first))
+        try await waitUntil { !store.isBusy && store.queue.first?.state == "downloaded" }
+        let item = try XCTUnwrap(store.queue.first)
+        XCTAssertEqual(item.completedBytes, GCSQueuePolicy.maxImportFileBytes + 1)
+        XCTAssertTrue(item.error?.contains("1 Gio") == true)
+        let cached = try XCTUnwrap(store.files.first)
+        XCTAssertTrue(cached.isDownloaded)
+        let added = try await store.enqueue([cached], uuid: first, host: "localhost", destination: store.downloadDirectory.path)
+        XCTAssertEqual(added, 0)
+        XCTAssertEqual(try manualTransferTrace(root).count, 1)
+    }
+
+    func testDirectManualSelectionUsesSinglePhaseAndDoesNotStoreAddress() async throws {
+        let (store, root) = try fixture(mode: "direct")
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let address = [10, 1, 2, 3].map(String.init).joined(separator: ".")
+        for address in ["localhost", address + ":80", address + "0.1", "127.0.0.1", "8.8.8.8", "172.32.0.1"] {
+            XCTAssertFalse(GCSStore.validDirectIP(address))
+        }
+        for bytes in [[10, 0, 0, 0], [10, 255, 255, 255], [172, 16, 0, 0], [172, 31, 255, 255],
+                      [192, 168, 0, 0], [192, 168, 255, 255]] {
+            XCTAssertFalse(GCSStore.validDirectIP(bytes.map(String.init).joined(separator: ".")))
+        }
+        for bytes in [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1]] {
+            XCTAssertTrue(GCSStore.validDirectIP(bytes.map(String.init).joined(separator: ".")))
+        }
+        try await waitUntil { store.canSelectDrone(uuid: self.first) }
+        await store.selectDrone(first)
+        try await waitUntil { !store.isBusy && store.files.count == 2 }
+        store.selectAllFiles()
+        XCTAssertTrue(store.canEnqueueDirectSelection)
+        store.enqueueSelected(directIP: address)
+        try await waitUntil { store.queue.first?.phaseBytes == 32 }
+        let active = try XCTUnwrap(store.queue.first)
+        XCTAssertEqual(active.phase, "direct")
+        XCTAssertEqual(active.completedBytes, 32)
+        XCTAssertEqual(active.workFraction, 0.5)
+        XCTAssertNil(active.remoteBusyUntil)
+        XCTAssertFalse(store.canClearQueue)
+        await store.clearQueue()
+        XCTAssertTrue(store.queue.contains(where: \.isPending))
+        try Data().write(to: root.appendingPathComponent("resume-direct"))
+        try await waitUntil { !store.isBusy && store.queue.count == 2 && store.queue.allSatisfy(\.isSuccessful) }
+        try await store.waitForPersistence()
+        let db = try GCSQueueRepository(url: root.appendingPathComponent("gcs-queue.sqlite"), readOnly: true)
+        let payloads = try JSONEncoder().encode(db.historyPage().transfers)
+        XCTAssertFalse(String(decoding: payloads, as: UTF8.self).contains(address))
+        XCTAssertTrue(store.files.allSatisfy(\.isDownloaded))
+        XCTAssertEqual(try manualTransferTrace(root).count, 2)
+    }
+
+    func testRestoredDirectJobNeedsManualAddressBeforeNetworkRequest() async throws {
+        let (store, root) = try fixture(mode: "normal", stateBuilder: { root in
+            var state = GCSCollectionState(downloadDirectory: root.path)
+            var item = GCSTransfer(droneUUID: self.first, remotePath: "/fs/microsd/log/2026-09-01/a.ulg",
+                                   size: 64, host: "localhost", destination: root.path)
+            item.directRequested = true
+            state.queue = [item]
+            return state
+        })
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await waitUntil { store.isConnected && store.retryableCount == 1 }
+        await store.retryFailed()
+        try await waitUntil { store.queue.first?.state == "failed" && !store.isBusy }
+        XCTAssertTrue(store.queue.first?.error?.contains("adresse du drone") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("trace.jsonl").path))
+    }
+
+    func testClearQueueForgetsHiddenRetriesAndKeepsVerifiedFilesAndRemoteLocks() async throws {
+        let (store, root) = try fixture(mode: "normal", configure: false, stateBuilder: { root in
+            var state = GCSCollectionState(downloadDirectory: root.path)
+            state.allowedUUIDs = [self.first]; state.currentBatchID = "before"
+            state.queue = (0..<214).map { number in
+                var job = GCSTransfer(droneUUID: self.first, remotePath: "/fs/microsd/log/\(number).ulg",
+                                      size: 64, host: "localhost", destination: root.path)
+                job.batchID = "before"
+                job.state = ["failed", "stopped", "interrupted"][number % 3]
+                if number == 0 { job.remoteBusyUntil = Date().addingTimeInterval(360) }
+                if number == 213 { job.state = "complete"; job.completedBytes = job.size; job.clientID = "original" }
+                return job
+            }
+            return state
+        })
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let original = root.appendingPathComponent("213.ulg")
+        let partial = root.appendingPathComponent("0.ulg.part")
+        try Data(repeating: 17, count: 64).write(to: original)
+        try Data(repeating: 11, count: 23).write(to: partial)
+        store.pauseQueue()
+        try await store.waitForPersistence()
+        _ = try await store.enqueue([.init(path: "/fs/microsd/log/new.ulg", size: 64)], uuid: first,
+                                    host: store.host, destination: store.downloadDirectory.path)
+        try await store.waitForQueueCounts()
+        XCTAssertTrue(store.queue.contains(where: \.isPending))
+        XCTAssertEqual(store.retryableCount, 213)
+        XCTAssertLessThan(store.queue.count, 213)
+        XCTAssertTrue(store.canClearQueue)
+        await store.clearQueue()
+        try await store.waitForPersistence()
+        let reopened = GCSStore(storageDirectory: root)
+        XCTAssertEqual(reopened.retryableCount, 0)
+        XCTAssertEqual(reopened.batchProgress.totalCount, 0)
+        XCTAssertFalse(reopened.hasClearableWork)
+        XCTAssertEqual(reopened.queue.filter(\.isSuccessful).first?.clientID, "original")
+        XCTAssertTrue(reopened.queue.contains { $0.isDismissed && $0.remoteBusyUntil != nil })
+        await reopened.retryFailed()
+        XCTAssertFalse(reopened.queue.contains(where: \.isPending))
+        XCTAssertEqual(try Data(contentsOf: original), Data(repeating: 17, count: 64))
+        XCTAssertEqual(try Data(contentsOf: partial), Data(repeating: 11, count: 23))
+    }
+
+    func testGrowingLogUpdatesJobAndInventoryAndWaitsForStableSize() async throws {
+        let (store, root) = try fixture(mode: "growing")
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        store.setRetryLimit(1)
+        try await waitUntil { store.canSelectDrone(uuid: self.first) }
+        await store.selectDrone(first)
+        try await waitUntil { !store.isBusy && store.files.count == 2 }
+        let original = try XCTUnwrap(store.files.first)
+        store.downloadFile(original)
+        try await waitUntil { !store.isBusy && store.queue.first?.waitingForSize == true }
+        let job = try XCTUnwrap(store.queue.first)
+        XCTAssertEqual(job.attemptCount, 0)
+        XCTAssertEqual(job.size, 128)
+        XCTAssertEqual(job.state, "retrying")
+        XCTAssertNil(store.transfer(for: original))
+        let refreshed = try XCTUnwrap(store.files.first)
+        XCTAssertEqual(refreshed.size, 128)
+        XCTAssertEqual(store.transfer(for: refreshed)?.id, job.id)
+        XCTAssertFalse(store.canDownloadFile(refreshed))
+        try await store.waitForPersistence()
+        let db = try GCSQueueRepository(url: root.appendingPathComponent("gcs-queue.sqlite"), readOnly: true)
+        XCTAssertEqual(try db.transfer(id: job.id)?.size, 128)
+        XCTAssertNil(try db.matchingTransfer(uuid: first, path: original.path, size: 64, destination: root.path))
+        XCTAssertEqual(try db.batchProgress(id: XCTUnwrap(job.batchID)).totalBytes, 128)
+        try await waitUntil(timeout: 23) { !store.isBusy && store.queue.first?.isSuccessful == true }
+        try await store.waitForPersistence()
+        XCTAssertEqual(store.queue.map(\.id), [job.id])
+        XCTAssertEqual(store.files.first?.isDownloaded, true)
+        XCTAssertEqual(store.queue.first?.attemptCount, 1)
+        XCTAssertEqual(try manualTransferTrace(root).count, 2)
+        XCTAssertEqual(try db.transfer(id: job.id)?.completedBytes, 128)
+    }
+
+    func testRetryThreeOldSizesOfOneLogDownloadsLatestOnce() async throws {
+        let (store, root) = try fixture(mode: "normal", stateBuilder: { root in
+            var state = GCSCollectionState(downloadDirectory: root.path)
+            state.queue = [Int64(42), 64, 55].map { size in
+                var job = GCSTransfer(droneUUID: self.first, remotePath: "/fs/microsd/log/2026-09-01/a.ulg",
+                                      size: size, host: "localhost", destination: root.path)
+                job.state = "failed"
+                return job
+            }
+            return state
+        })
+        addTeardownBlock { @MainActor in
+            try await store.finishTermination()
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await waitUntil { store.isConnected && store.retryableCount == 3 }
+        await store.retryFailed()
+        try await waitUntil { !store.isBusy && store.queue.contains(where: \.isSuccessful) }
+        try await store.waitForPersistence()
+        XCTAssertEqual(try manualTransferTrace(root).count, 1)
+        let db = try GCSQueueRepository(url: root.appendingPathComponent("gcs-queue.sqlite"), readOnly: true)
+        XCTAssertEqual(try db.retryableTransfers().count, 0)
+        XCTAssertEqual(try db.historyPage().transfers.filter(\.isSuccessful).map(\.size), [64])
+    }
+
     func testManualDownloadCollectsOnlyRequestedLogAndKeepsOtherSelection() async throws {
         let (store, root) = try fixture(mode: "normal", stateBuilder: { root in
             var state = GCSCollectionState(downloadDirectory: root.path)

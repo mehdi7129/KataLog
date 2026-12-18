@@ -51,6 +51,41 @@ final class DroneAnnotationsTests: XCTestCase {
         XCTAssertEqual(log.annotationKey, "ulog:source-uuid")
     }
 
+    func testIndexedCollectionNameSurvivesDetailReloadAndFollowsLocalEdits() throws {
+        let uuid = "100000000000000000000001"
+        var log = try fixture()
+        log.metadata = ["gcsIdentityStatus": "unavailable"]
+        log.annotationGCSUUID = uuid
+        log.annotationGCSSource = "collection"
+        var state = DroneAnnotationState()
+        state.stockNumbers["gcs:" + uuid] = "Essai 01"
+        let detail = state.applying(to: log)
+        XCTAssertEqual(detail.displayName, "Drone Essai 01")
+        XCTAssertEqual(detail.metadata, log.metadata)
+        XCTAssertTrue(DroneAnnotationState.observedGCSLinks(in: [detail]).isEmpty)
+        state.stockNumbers["gcs:" + uuid] = "Essai 03"
+        let renamed = state.applying(to: detail)
+        XCTAssertEqual(renamed.displayName, "Drone Essai 03")
+        state.stockNumbers = [:]
+        XCTAssertEqual(state.applying(to: renamed).displayName, log.droneName)
+
+        var conflicting = log
+        conflicting.id = "other"
+        conflicting.metadata = ["gcsUUID": "100000000000000000000002", "gcsIdentityStatus": "verified"]
+        let ambiguous = state.applying(to: log, relatedLogs: [conflicting])
+        XCTAssertNil(ambiguous.annotationGCSUUID)
+        XCTAssertNil(ambiguous.annotationGCSSource)
+        XCTAssertNotNil(ambiguous.annotationWarning)
+        var blocked = log
+        blocked.annotationGCSUUID = nil
+        blocked.annotationGCSSource = "conflict"
+        let isolated = state.applying(to: blocked, relatedLogs: [conflicting])
+        XCTAssertEqual(isolated.annotationKey, "ulog:" + log.droneID)
+        XCTAssertTrue(isolated.annotationWarning?.contains("contradictoire") == true)
+        log.metadata["gcsIdentityStatus"] = "rejected"
+        XCTAssertEqual(state.applying(to: log).annotationKey, "ulog:" + log.droneID)
+    }
+
     func testSameNumberNeverMergesControllerHistoriesAndPreservesRawNames() throws {
         var first = try fixture(); first.id = "a"
         var second = first; second.id = "b"; second.droneID = "other-controller"

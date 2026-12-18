@@ -114,6 +114,7 @@ final class FlightStudyStore: ObservableObject {
             let manifest = ReportScopeManifest.describing(snapshot, mode: .flight, scopeDescription: "Relevé des séries affichées d’un log")
             export = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
+                let data: Data
                 if html {
                     let content = ReportRenderer.cancellableHTML(snapshot,
                         manifest: manifest,
@@ -122,11 +123,12 @@ final class FlightStudyStore: ObservableObject {
                     guard content.utf8.count <= 10 * 1024 * 1024 else {
                         throw AnalysisError.engine("Ce relevé HTML dépasse 10 Mio. Exportez le JSON intégral ; aucun point n’a été supprimé.")
                     }
-                    try content.write(to: destination, atomically: true, encoding: .utf8)
+                    data = Data(content.utf8)
                 } else {
-                    let data = try ReportRenderer.json(snapshot, manifest: manifest); try Task.checkCancellation()
-                    try data.write(to: destination, options: .atomic)
+                    data = try ReportRenderer.json(snapshot, manifest: manifest)
                 }
+                try Task.checkCancellation()
+                _ = try ReportExportService.publishDocument(data, to: destination, recordedAt: FlightExportMetadata(log).recordedAt)
             }
         }
         exportTask = export

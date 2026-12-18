@@ -304,9 +304,9 @@ def validate_update_info(info):
                 not url.path.lower().endswith(".xml") or any(ord(c) < 32 for c in value)):
             raise CheckError("Active update feed URL is invalid")
         architecture = info.get("KatalogArchitecture")
-        if architecture not in ("arm64", "x86_64"):
+        if architecture != "arm64":
             raise CheckError("Active update architecture is absent or invalid")
-        route = "/updates/" + channel + ("-intel" if architecture == "x86_64" else "") + "/appcast.xml"
+        route = "/updates/" + channel + "/appcast.xml"
         if not url.path.endswith(route):
             raise CheckError("Active update feed does not match the app architecture and channel")
         key = info.get("SUPublicEDKey")
@@ -399,7 +399,7 @@ class Verification:
         except (OSError, ValueError) as error:
             raise CheckError("App or runtime architecture metadata is absent or invalid") from error
         architecture = info.get("KatalogArchitecture")
-        if architecture not in ("arm64", "x86_64") or manifest.get("architecture") != architecture:
+        if architecture != "arm64" or manifest.get("architecture") != architecture:
             raise CheckError("App and embedded runtime architectures do not match")
         return architecture
 
@@ -414,6 +414,8 @@ class Verification:
                     "nativeVerificationStillRequired": True}
         if architecture != host:
             raise CheckError("Runtime verification requires a native matching Mac; use --skip-runtime only for static cross-architecture inspection")
+        if platform.mac_ver()[0].split(".")[0] != "27":
+            raise CheckError("Native runtime verification requires macOS 27.x")
         translated = subprocess.run(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], capture_output=True)
         if translated.returncode == 0 and translated.stdout.strip() == b"1":
             raise CheckError("Native runtime verification cannot run under Rosetta")
@@ -461,6 +463,8 @@ class Verification:
         if helper_info.get("LSBackgroundOnly") is not True or helper_info.get("LSMinimumSystemVersion") != info["LSMinimumSystemVersion"]:
             raise CheckError("Embedded helper launch behavior or macOS minimum is inconsistent")
         architecture = self.architecture()
+        if info["LSMinimumSystemVersion"] != "27.0" or manifest.get("minimumMacOS") != "27.0":
+            raise CheckError("The app and runtime must declare macOS 27.0")
         if manifest.get("protocol") != 1 or manifest.get("parserVersion") != PARSER_VERSION:
             raise CheckError("Embedded helper runtime manifest is inconsistent")
         resource_sources = {path.name: sha256(path) for path in (self.app / "Contents/Resources").glob("*.py") if path.is_file()}
@@ -577,8 +581,9 @@ class Verification:
             for rpath in re.findall(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset", load_commands):
                 if not rpath.startswith(("@loader_path", "@executable_path", "/System/Library/", "/usr/lib/")):
                     bad.append((str(path.relative_to(self.app)), "nonportable-rpath"))
-            advertised = self.report.get("minimumMacOS", "15.0").split(".")
+            advertised = self.report.get("minimumMacOS", "27.0").split(".")
             minimum_supported = tuple(int(value) for value in advertised[:2])
+            deployment_versions = []
             for block in re.split(r"Load command \d+", load_commands):
                 if "cmd LC_BUILD_VERSION" in block:
                     minimum = re.search(r"^\s+minos (\d+)\.(\d+)", block, re.MULTILINE)
@@ -586,8 +591,12 @@ class Verification:
                     minimum = re.search(r"^\s+version (\d+)\.(\d+)", block, re.MULTILINE)
                 else:
                     continue
-                if minimum is None or tuple(map(int, minimum.groups())) > minimum_supported:
+                version = tuple(map(int, minimum.groups())) if minimum else None
+                deployment_versions.append(version)
+                if version is None or version > minimum_supported:
                     bad.append((str(path.relative_to(self.app)), "inconsistent-macos-minimum"))
+            if path.parent == self.app / "Contents/MacOS" and deployment_versions != [(27, 0)]:
+                bad.append((str(path.relative_to(self.app)), "incorrect-executable-deployment-target"))
             architecture = self.command(["/usr/bin/lipo", "-archs", path]).decode("ascii", errors="replace").split()
             relative = path.relative_to(self.app)
             # Sparkle's reviewed upstream framework is universal. Every app,

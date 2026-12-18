@@ -8,21 +8,32 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**macOS 15 ou ultérieur · Apple Silicon · GPL-3.0-only**
+**0.10.0 · build 33 · macOS 27.x · Apple Silicon · GPL-3.0-only**
 
-[**Télécharger KataLog**](https://github.com/mehdi7129/KataLog/releases/latest) ·
+[**Télécharger la version stable**](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
+## Nouveautés de la 0.10.0
+
+- **[Moteurs Aqua](#identifier-un-moteur-aqua)**. Dans la synthèse du vol, repérez le moteur concerné, par exemple **E02**, puis ouvrez ses messages. KataLog indique quand le log ne permet pas de l’identifier.
+- **[Collecte GCS](#reprendre-un-grand-log)**. Reprenez un grand log, attendez la fin de son écriture ou [videz la file](#vider-la-file-de-téléchargement) en conservant les copies vérifiées.
+- **[Alias et horaires](#retrouver-un-log-dans-le-finder)**. Retrouvez le nom du drone sur la carte et dans le nom des nouvelles copies, avec l’heure du vol lorsqu’elle est connue.
+
 ## Installer
 
-Téléchargez `KataLog-VERSION-macOS-arm64.dmg` depuis la
-[dernière release](https://github.com/mehdi7129/KataLog/releases/latest).
+| Version | Mac compatible | Disponibilité |
+| --- | --- | --- |
+| 0.10.0 · build 33 | Apple Silicon sous macOS 27.x | [Versions publiées](https://github.com/mehdi7129/KataLog/releases) · [Vérifications](docs/RELEASE-0.10.0.md) |
+| 0.9.0 · build 28 | Intel ou Apple Silicon, à partir de macOS 15 | [Télécharger la 0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
 
-Ouvrez le DMG, glissez **KataLog.app** dans **Applications**, éjectez le disque,
-puis lancez l’app. Les distributions stables sont signées Developer ID et
-notarisées par Apple. Le moteur Python est embarqué : aucun outil de développement
-ni installation de Python n’est nécessaire. Cette version fonctionne nativement sur Apple Silicon.
+Pour Apple Silicon sous macOS 27.x, choisissez le DMG **arm64** de la 0.10.0.
+Pour macOS 15 ou 26, choisissez la 0.9.0 dans l’architecture de votre Mac.
+Sur Intel, utilisez le DMG **x86_64** de la 0.9.0.
+
+Quittez KataLog, ouvrez le DMG, glissez **KataLog.app** dans **Applications**,
+éjectez le disque, puis lancez l’app. Les distributions stables sont signées
+Developer ID et notarisées par Apple. Le moteur Python est inclus.
 
 La première ouverture crée une bibliothèque vide. Remplacer l’app lors d’une mise
 à jour conserve les analyses, clients, notes, favoris et réglages existants.
@@ -36,8 +47,7 @@ Cliquez sur **Importer**, choisissez un dossier contenant des `.ulg`, puis
 sous-dossiers et reconnaît les fichiers déjà analysés. Conservez les originaux
 ou archivez-les pour pouvoir recalculer leurs analyses plus tard. L’import
 accepte les fichiers réguliers sous le dossier sélectionné, avec un plafond de
-1 Gio par fichier et de 32 Gio lus par import. Les fichiers sparse sont comptés
-selon leur taille logique.
+1 Gio par fichier. Chaque import accepte jusqu’à 32 Gio de tailles logiques et 32 Gio de lectures cumulées, archivage et vérifications compris. Le parcours est limité à 200 000 entrées et à une heure. Si une limite est atteinte, les analyses déjà validées sont conservées. Importez les sous-dossiers séparément.
 
 ### Depuis une GCS Drotek
 
@@ -49,11 +59,75 @@ son client destinataire et son dossier. Vous pouvez choisir un autre client
 pour les demandes suivantes pendant le transfert en cours.
 
 Les transferts peuvent avancer sur plusieurs drones, avec un fichier à la fois
-par drone. **Mettre en pause** termine les fichiers actifs ; **Arrêter** interrompt
-la collecte locale. Les fichiers vérifiés peuvent être analysés automatiquement.
+par drone. Le protocole Drotek historique utilise MQTT et HTTP sur un réseau
+local de confiance. Si la GCS ou la passerelle prend en charge TLS, activez
+**Exiger une GCS authentifiée**, choisissez son autorité de certification et
+renseignez son nom et ses ports. KataLog vérifie le certificat pour MQTT et HTTPS.
 
-Le protocole Drotek historique utilise MQTT et HTTP sur le réseau local.
-L’option **Exiger une GCS authentifiée** bloque ce protocole avant la connexion.
+#### Retrouver un log dans le Finder
+
+Donnez un alias au drone avec **Identifier**. Si le drone est reconnu et que le
+GPS fournit une heure fiable, la copie prend un nom comme
+`AQUA_2__2024-02-29__23_59_59.ulg`. Le nom indique le début de
+l’enregistrement en UTC, comme la fiche détaillée. La liste **Historique**
+et le Finder affichent le même instant dans le fuseau du Mac, parfois le lendemain.
+
+Dans **Voir les logs**, le nom de la carte reste visible au-dessus du nom
+sur ce Mac. Changer l’alias s’applique aux prochains téléchargements et laisse
+les copies précédentes en place. [Cas sans GPS ou sans alias](docs/GCS-COLLECTION.md#nom-et-date-des-copies).
+
+Pour un ancien log, ouvrez sa fiche dans **Historique**, puis choisissez
+**Exporter ce log**. Les exports JSON et HTML proposent le même nom avec
+l’alias actuel et la date du vol. Le JSON conserve le nom du fichier source
+et l’heure à laquelle vous avez produit le rapport.
+
+#### Reprendre un grand log
+
+**Si le drone enregistre encore**, la taille affichée peut augmenter. KataLog
+met à jour la demande et vérifie de nouveau la taille après 15 secondes.
+Laissez cette demande dans la file. Si le fichier a disparu ou si sa taille a diminué,
+cliquez sur **Actualiser** dans **Voir les logs**.
+
+**Si la GCS interrompt la copie** (par exemple avec le code 2), vous pouvez
+lire le fichier directement sur la carte du drone depuis le Mac.
+
+1. Dans **Collecte GCS**, connectez la GCS et ouvrez **Voir les logs** sur
+   le drone PX4 compatible et désarmé.
+2. Activez **Téléchargement direct**. Saisissez l’IPv4 privée du **drone**,
+   sans numéro de port.
+3. Cliquez sur **En direct** en face du fichier. Pour plusieurs logs, cochez-les
+   et choisissez **Ajouter à la file**. Si la file est en pause, cliquez sur
+   **Reprendre**.
+
+Le passage de la GCS au mode direct lance une nouvelle copie depuis la carte.
+Si la liaison directe se coupe, KataLog reprend au dernier bloc enregistré.
+Au-delà de 64 Mio, la première moitié de la progression du fichier indique
+la copie et la seconde la comparaison octet par octet avec le drone.
+Cette vérification peut aussi reprendre après une coupure. Après un redémarrage
+de KataLog, ressaisissez l’adresse du drone pour reprendre en direct.
+
+Le mode direct utilise MAVFTP sans chiffrement sur TCP 5760. Réservez-le à un
+réseau local de confiance. Si vous activez **Exiger une GCS authentifiée**,
+KataLog masque le mode direct. **Tout collecter** continue de passer par la GCS.
+
+| Opération | Limite par fichier |
+| --- | --- |
+| Téléchargement via la GCS | 8 Gio |
+| Téléchargement direct par le réseau | 4 Gio moins un octet |
+| Analyse dans KataLog | 1 Gio |
+
+Les fichiers vérifiés de plus de 1 Gio restent dans le dossier de collecte.
+
+#### Vider la file de téléchargement
+
+Dans **Collecte GCS**, cliquez sur **Arrêter** si une collecte est en cours.
+Attendez la fin des opérations locales, puis choisissez **Vider la file** dans
+**Progression globale** et confirmez. Cela retire les demandes en attente,
+arrêtées ou en échec pour **tous les drones**. Les fichiers vérifiés et les
+copies partielles restent sur le Mac. Les originaux restent sur les drones.
+
+Pour reprendre plus tard les mêmes demandes, utilisez **Mettre en pause**.
+Les transferts actifs se terminent. **Reprendre** relance la file.
 
 [Collecte réseau, reprise et limites](docs/GCS-COLLECTION.md)
 
@@ -77,7 +151,7 @@ autres appareils restent en attente. Une coupure conserve la demande ; la repris
 USB recommence le fichier incomplet. Si la copie a été vérifiée et que
 l’analyse était demandée, **Reprendre l’analyse** utilise cette copie sans
 rebrancher le contrôleur. Le mode copie seule laisse le fichier disponible
-sans déclencher d’analyse.
+sans déclencher d’analyse. Si la copie a disparu, sélectionnez une copie au même SHA ou reconnectez le contrôleur d’origine pour réparer le même job.
 
 Le transfert est vérifié par identité de contrôleur, métadonnées, couverture des
 octets, signature ULog et empreinte locale SHA-256. Les essais automatisés couvrent
@@ -98,12 +172,39 @@ files en pause et relie ces demandes aux fichiers vérifiés du ZIP.
 | --- | --- |
 | Historique et clients | Retrouver un log, filtrer les appareils et organiser les analyses par client. |
 | Fiches de log | Lire la synthèse, les messages, les notes et les courbes batterie, GNSS et EKF. |
+| Moteurs Aqua | Voir quel moteur a signalé une anomalie et retrouver ses messages. |
 | Alertes | Filtrer les messages et consulter leur sens, les vérifications proposées, les limites et les sources. |
-| Carte | Suivre les trajectoires et rechercher par lieu, coordonnées ou rayon. |
+| Carte | Voir le nom attribué au drone, suivre les trajectoires et rechercher par lieu, coordonnées ou rayon. |
 | Comparaison | Comparer le firmware et les paramètres de deux logs d’un même contrôleur. |
 | Favoris | Enregistrer les filtres utilisés régulièrement. |
 | Rapports | Exporter un HTML autonome, un JSON ou imprimer le rapport en PDF. |
 | Conservation | Archiver les sources, sauvegarder et restaurer la bibliothèque, réassocier des fichiers déplacés. |
+
+Pour nommer un Aqua, choisir **Identifier** dans **Collecte GCS** ou dans
+**Drones** si le drone est hors ligne. La carte et l’historique reprennent ce nom
+pour les anciens logs du même contrôleur dès que KataLog peut confirmer le lien.
+Aucun réimport n’est nécessaire.
+
+### Identifier un moteur Aqua
+
+Dans **Historique**, ouvrir le log puis consulter **Synthèse → Moteurs**.
+**Voir les messages** isole les observations du moteur choisi. **Références du log**
+affiche les paramètres qui justifient chaque référence, même pour un moteur sans
+alerte. Dans **Messages**, on peut aussi chercher une référence comme `E02`.
+
+Sur un même nœud CAN 111, l’index 1 peut porter **E02**, **F02** ou **G02**.
+KataLog consulte `UAVCAN1_M_ID` dans le fichier ouvert. Renommer le drone ne
+change donc jamais la référence d’un moteur. Si les données manquent ou se
+contredisent, la fiche indique **Référence moteur indéterminée** et conserve
+les détails disponibles. Ouvrir une ancienne fiche avec sa source locale permet
+de compléter les références.
+
+Dans **Alertes**, chaque groupe affiche les références présentes dans la
+sélection et le nombre de messages qui restent sans attribution lorsque
+seule une partie a pu être identifiée. Ouvrir le groupe pour voir le détail
+de chaque occurrence.
+
+### Comprendre les observations
 
 Les thèmes clair, sombre et système sont disponibles. Le **mode avancé** donne
 accès aux événements, paramètres, topics et mesures détaillées.
@@ -119,7 +220,8 @@ présentes et, pour les événements binaires, du dictionnaire exact du firmware
 
 Ouvrez **Réglages → Mises à jour → Rechercher une mise à jour**, puis choisissez
 **Installer et redémarrer**. Terminez les imports, collectes et exports en cours.
-Chaque architecture reçoit son propre flux signé. Vous pouvez aussi remplacer
+Le flux signé tient compte de votre processeur et de votre version de macOS.
+Le flux Intel reste sur la 0.9.0. Vous pouvez aussi remplacer
 manuellement l’app avec le DMG correspondant à votre Mac.
 
 [Conservation des données et mises à jour](docs/UPDATING.md)
@@ -128,7 +230,8 @@ manuellement l’app avec le DMG correspondant à votre Mac.
 
 La bibliothèque et ses classements sont stockés sur le Mac. KataLog lit les ULogs
 sources sans les modifier et ne pilote pas les appareils. La collecte contacte
-la GCS configurée ou le port USB choisi. Apple Maps et la recherche d’adresses
+la GCS configurée, le drone choisi en mode direct ou le port USB indiqué.
+Apple Maps et la recherche d’adresses
 utilisent le réseau ; les mises à jour sont hébergées sur GitHub.
 
 Un rapport peut contenir identifiants, positions GPS, chemins et notes. Le mode
@@ -143,7 +246,7 @@ de flotte réels restent hors du dépôt public.
 
 ## Développer
 
-Prérequis : macOS 15+, Xcode avec Swift 6, Python 3.13 ; Node.js 22 pour les tests
+Prérequis : Mac Apple Silicon sous macOS 27.x, Xcode 27 avec Swift 6.4, Python 3.13 et Node.js 22 pour les tests
 HTML. Swift Package Manager gère les dépendances Swift. Les dépendances Python
 sont épinglées avec leurs hashes.
 

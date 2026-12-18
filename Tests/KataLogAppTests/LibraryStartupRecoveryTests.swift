@@ -131,7 +131,12 @@ final class LibraryStartupRecoveryTests: XCTestCase {
             let earlyCollector = initializedBeforeRecovery ? GCSStore(storageDirectory: root) : nil
             let store = LibraryStore(storageDirectory: root, engine: engine)
             try await settle(store)
-            let gcs = earlyCollector ?? GCSStore(storageDirectory: root)
+            let gcs: GCSStore
+            if let earlyCollector { gcs = earlyCollector }
+            else {
+                await store.waitForStartupRecovery()
+                gcs = await GCSStore.open(in: root, afterStartupRecovery: store.recoveredAtStartup)
+            }
             defer { store.prepareForTermination(); gcs.stopForTermination() }
             gcs.attach(library: store)
             await gcs.waitForStorageLoad()

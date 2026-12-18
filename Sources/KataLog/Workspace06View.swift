@@ -188,6 +188,23 @@ struct Workspace06View: View {
         .onChange(of: library.isImporting) { previous, current in
             if previous && !current && page == .storage { storage.load() }
         }
+        .onChange(of: library.activeDetailLoads) { _, count in
+            // Opening an older log can complete the motor evidence in SQLite.
+            // Refresh only a view that actually displayed missing evidence.
+            guard count == 0, page == .alerts, !library.isReadOnly, !navigation.isQuerying,
+                  selectedGroup?.motorSummary != nil,
+                  navigation.occurrencePage?.occurrences.contains(where: { $0.message.motor?.reason == "unavailable" }) == true
+            else { return }
+            navigation.loadAuxiliary(kind: "groups")
+        }
+        .onChange(of: navigation.groupPage?.revision) { _, _ in
+            guard page == .alerts, let selected = selectedGroup, selected.motorSummary != nil else { return }
+            if let fresh = navigation.groupPage?.groups.first(where: { $0.id == selected.id }) {
+                selectedGroup = fresh
+            }
+            groupCursors = [nil]
+            navigation.loadOccurrences(groupID: selected.id)
+        }
         .onChange(of: gcs.isBusy) { previous, current in
             if previous && !current && page == .storage { storage.load() }
         }
@@ -461,6 +478,7 @@ struct Workspace06View: View {
                         Spacer()
                         Text(date(group.lastDate)).foregroundStyle(palette.secondary)
                     }.font(.system(size: 10, weight: .medium)).padding(.top, 22)
+                    groupMotorLabel(group)
                     Text(group.title).font(.system(size: 25, weight: .semibold)).tracking(-0.7).lineLimit(3).padding(.top, 12)
                     Text("\(quantity(group.messageCount, "message")) · \(quantity(group.logCount, "log")) \(group.logCount == 1 ? "concerné" : "concernés") · \(quantity(group.droneCount, "drone"))")
                         .font(.system(size: 12)).foregroundStyle(palette.secondary).padding(.top, 10)
@@ -525,6 +543,7 @@ struct Workspace06View: View {
                     HStack(spacing: 12) {
                         Circle().fill(group.priority >= 5 ? palette.red : palette.amber).frame(width: 6, height: 6)
                         VStack(alignment: .leading, spacing: 5) {
+                            groupMotorLabel(group)
                             Text(group.title).font(.system(size: 12, weight: .semibold)).lineLimit(2)
                             Text("\(group.family) · \(quantity(group.messageCount, "message")) · \(quantity(group.droneCount, "drone"))").font(.system(size: 10)).foregroundStyle(palette.secondary)
                         }
@@ -787,6 +806,13 @@ struct Workspace06View: View {
             VStack(alignment: .leading, spacing: 18) { alertGroups; alertInspector }
         }
     }
+    @ViewBuilder private func groupMotorLabel(_ group: LibraryGroup) -> some View {
+        if let motors = group.motorSummary {
+            Text(motors.label).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(motors.references.isEmpty ? palette.amber : palette.primary)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+    }
     private var alertGroups: some View {
         panel {
             HStack { Text("Messages regroupés").font(.system(size: 16, weight: .semibold)); LibraryHelpButton(title: "Alertes enregistrées", text: LibraryHelp.alerts); Spacer() }
@@ -797,6 +823,7 @@ struct Workspace06View: View {
                     HStack(alignment: .top, spacing: 10) {
                         Circle().fill(groupColor(group)).frame(width: 6, height: 6).padding(.top, 5)
                         VStack(alignment: .leading, spacing: 6) {
+                            groupMotorLabel(group)
                             Text(group.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
                             Text(group.family + " · " + group.level).font(.system(size: 10)).foregroundStyle(palette.secondary)
                         }
@@ -818,6 +845,7 @@ struct Workspace06View: View {
         panel {
             if let group = selectedGroup {
                 HStack { BentoStatus(label: group.level, color: groupColor(group)); Spacer(); Text(group.family).font(.system(size: 10)).foregroundStyle(palette.secondary) }
+                groupMotorLabel(group)
                 Text(group.title).font(.system(size: 19, weight: .semibold)).tracking(-0.5).textSelection(.enabled)
                 Text("\(quantity(group.logCount, "log")) · \(quantity(group.droneCount, "drone")) · \(quantity(navigation.occurrencePage?.total ?? group.messageCount, "occurrence"))").font(.system(size: 11)).foregroundStyle(palette.secondary)
                 if let first = navigation.occurrencePage?.occurrences.first { AlertExplanationView(message: first.message) }
@@ -831,8 +859,13 @@ struct Workspace06View: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(navigation.occurrencePage?.occurrences ?? []) { item in
                     VStack(alignment: .leading, spacing: 9) {
+                        if let motor = item.message.motor { MotorLabel(motor: motor).textSelection(.enabled) }
                         Text(item.message.text).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         Text(occurrenceLabel(item)).font(.system(size: 10)).foregroundStyle(palette.secondary)
+                        if item.message.motor?.reason == "unavailable" {
+                            Text("Ouvrez le log pour vérifier les paramètres du fichier d’origine.")
+                                .font(.caption).foregroundStyle(palette.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                         DisclosureGroup("Classification du message") {
                             MessageClassificationControl(message: item.message, store: library.annotations, families: Array(totals?.familyLogCounts.keys ?? Dictionary<String, Int>().keys)).padding(.top, 8)
                         }.font(.system(size: 10))
@@ -1268,6 +1301,9 @@ struct Workspace06View: View {
                     HStack(spacing: 9) { BentoIcon(symbol: "checkmark.circle", size: 19); Text("Rapport prêt").font(.system(size: 15, weight: .semibold)) }
                     Text("\(quantity(report.logCount, "log")) · \(quantity(report.messageCount, "message")) · révision \(report.revision)")
                         .font(.system(size: 12)).foregroundStyle(palette.secondary)
+                    if let warning = report.permissionWarning {
+                        Label(warning, systemImage: "lock.open").foregroundStyle(palette.secondary)
+                    }
                     HStack(spacing: 9) {
                         Button("Ouvrir le rapport", systemImage: "arrow.up.forward.square") { NSWorkspace.shared.open(report.entryPoint) }
                         Button("Voir les fichiers", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([report.destination]) }

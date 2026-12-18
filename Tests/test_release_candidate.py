@@ -69,11 +69,11 @@ class ReleaseCandidateTests(unittest.TestCase):
             target.write_text(value)
         self.source = self.root / 'Sources/KataLog/Resources/usb_collect.py'
         (self.resource / self.source.name).write_bytes(self.source.read_bytes())
-        self.manifest = dict(architecture='arm64', sourceHashes={self.source.name: release.sha256(self.source)},
+        self.manifest = dict(architecture='arm64', minimumMacOS='27.0', sourceHashes={self.source.name: release.sha256(self.source)},
             requirementsHashes={name: release.sha256(self.root / name) for name in ('requirements-runtime.txt', 'requirements-runtime-build.txt')},
             buildInputHashes={name: release.sha256(self.root / 'tools' / name) for name in ('engine-entry.py', 'KataLogEngine.spec')})
         self.info = dict(CFBundleIdentifier='com.mehdiguiard.katalog', CFBundleShortVersionString='0.9.0',
-            CFBundleVersion='28', KatalogArchitecture='arm64', KatalogUpdateChannel='stable', KatalogUpdatesEnabled=True,
+            CFBundleVersion='28', LSMinimumSystemVersion='27.0', KatalogArchitecture='arm64', KatalogUpdateChannel='stable', KatalogUpdatesEnabled=True,
             SUFeedURL='https://raw.githubusercontent.com/mehdi7129/KataLog/main/updates/stable/appcast.xml', SUPublicEDKey='public-test-key')
         self.write()
 
@@ -148,11 +148,17 @@ class ReleaseCandidateTests(unittest.TestCase):
     def test_versioned_policy_requires_only_apple_silicon_checks(self):
         configuration = json.loads((ROOT / '.github/main-branch-protection.json').read_text())
         checks = configuration['required_status_checks']['checks']
-        required = {'tests (macos-15)', 'tests (macos-26)', 'Package ARM64 / macos-15', 'Package ARM64 / xcode-27'}
+        required = {'Tests ARM64 / macOS 27', 'Package ARM64 / macOS 27', 'Capacité ARM64 / macOS 27'}
         self.assertEqual(required, {check['context'] for check in checks if check['app_id'] == 15368})
         workflows = (ROOT / '.github/workflows/ci.yml').read_text()
         self.assertNotIn('intel', workflows.lower())
         self.assertNotIn('x86_64', workflows)
+        capacity = (ROOT / '.github/workflows/capacity.yml').read_text()
+        for name in required:
+            self.assertIn('    name: ' + name + '\n', workflows + capacity)
+        self.assertNotIn('paths:', capacity.split('  pull_request:', 1)[1].split('permissions:', 1)[0])
+        self.assertIn('runs-on: xcode-27', capacity)
+        self.assertIn('replica: [a, b]', workflows)
         smoke = workflows.split('  verify-signed:\n', 1)[1].split('  signed-qualification-receipts:\n', 1)[0]
         self.assertIn('permissions: {}', smoke)
         self.assertNotIn('GH_TOKEN', smoke)
@@ -224,6 +230,34 @@ class ReleaseCandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'before launch qualification: 7'):
             release.app_launch_smoke(self.app, output, timeout=3, ready_observation=.1)
         self.assertFalse((output / 'app-launch.json').exists())
+
+    def test_extracted_zip_rejects_execute_bit_loss_on_either_binary(self):
+        from bundle_provenance import bundle_content
+        executables = ('Contents/MacOS/KataLog',
+                       'Contents/Helpers/KataLogEngine.app/Contents/MacOS/KataLogEngine')
+        for relative in executables:
+            path = self.app / relative
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'executable fixture')
+            path.chmod(0o755)
+        (self.resource / 'link').symlink_to('usb_collect.py')
+        manifest = self.root / release.BUILD_CONTENT
+        manifest.write_text(json.dumps(bundle_content(self.app)))
+        archive = self.root / 'fixture.zip'
+        extracted = self.root / 'extracted'
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--norsrc', '--keepParent', self.app, archive], check=True)
+        subprocess.run(['/usr/bin/ditto', '-x', '-k', archive, extracted], check=True)
+        zip_app = extracted / self.app.name
+        self.assertEqual(release.verify_extracted_bundles(zip_app, self.app, manifest),
+                         dict(zip=release.sha256(manifest), dmg=release.sha256(manifest)))
+        for relative in executables:
+            with self.subTest(executable=relative):
+                path = zip_app / relative
+                path.chmod(0o655)
+                self.assertEqual(release.bundle_files(zip_app), release.bundle_files(self.app))
+                with self.assertRaisesRegex(ValueError, 'zip:.*' + relative):
+                    release.verify_extracted_bundles(zip_app, self.app, manifest)
+                path.chmod(0o755)
 
     def test_zip_dmg_comparison_keeps_symlink_target_and_content_identity(self):
         second = self.root / 'second'; second.mkdir()

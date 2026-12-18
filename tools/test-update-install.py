@@ -171,7 +171,7 @@ def recipe(sdk, timeout, tamper=None, failure=None, space_phase="download"):
         feed_url = f"http://127.0.0.1:{server.server_port}/appcast.xml"
         bundle_id = "org.example.KataLogUpdateFixture." + uuid.uuid4().hex
         binary = root / "UpdateFixture"
-        command(["/usr/bin/clang", "-fobjc-arc", "-fblocks", "-mmacosx-version-min=15.0", "-F", framework.parent,
+        command(["/usr/bin/clang", "-fobjc-arc", "-fblocks", "-mmacosx-version-min=27.0", "-F", framework.parent,
                  "-framework", "Sparkle", "-framework", "Foundation", "-framework", "AppKit",
                  "-Wl,-rpath,@executable_path/../Frameworks", PROJECT / "Tests/fixtures/sparkle-update-driver.m", "-o", binary])
         apps = []
@@ -187,7 +187,7 @@ def recipe(sdk, timeout, tamper=None, failure=None, space_phase="download"):
                 (contents / "Resources/synthetic-space-payload.bin").write_bytes(os.urandom(8 * 1024 * 1024))
             info = {"CFBundleIdentifier": bundle_id, "CFBundleName": "UpdateFixture", "CFBundleExecutable": "UpdateFixture",
                     "CFBundlePackageType": "APPL", "CFBundleShortVersionString": f"0.0.{version}", "CFBundleVersion": version,
-                    "LSMinimumSystemVersion": "15.0", "LSBackgroundOnly": True, "KataLogUpdateTestRoot": str(root),
+                    "LSMinimumSystemVersion": "27.0", "LSBackgroundOnly": True, "KataLogUpdateTestRoot": str(root),
                     "SUFeedURL": feed_url, "SUPublicEDKey": public, "SURequireSignedFeed": True,
                     "SUSignedFeedFailureExpirationInterval": 0, "SUVerifyUpdateBeforeExtraction": True,
                     "SUEnableAutomaticChecks": False, "SUAutomaticallyUpdate": False, "SUAllowsAutomaticUpdates": False,
@@ -231,12 +231,19 @@ def recipe(sdk, timeout, tamper=None, failure=None, space_phase="download"):
         item = ET.SubElement(channel, "item"); ET.SubElement(item, "title").text = "Synthetic version 2"
         ET.SubElement(item, "{" + SPARKLE + "}version").text = "2"
         ET.SubElement(item, "{" + SPARKLE + "}shortVersionString").text = "0.0.2"
-        ET.SubElement(item, "{" + SPARKLE + "}minimumSystemVersion").text = "15.0"
+        ET.SubElement(item, "{" + SPARKLE + "}minimumSystemVersion").text = "27.0"
+        ET.SubElement(item, "{" + SPARKLE + "}maximumSystemVersion").text = "28a0"
+        ET.SubElement(item, "{" + SPARKLE + "}hardwareRequirements").text = "arm64"
         ET.SubElement(item, "enclosure", {"url": feed_url.replace("appcast.xml", "update.zip"), "length": str(archive.stat().st_size),
                                          "type": "application/octet-stream", "{" + SPARKLE + "}edSignature": signature})
         feed = server_root / "appcast.xml"; feed.write_bytes(ET.tostring(rss, encoding="utf8", xml_declaration=True))
         command([signer, "--ed-key-file", key, "--disable-signing-warning", feed])
         command([signer, "--ed-key-file", key, "--verify", feed])
+        command(["python3", PROJECT / "tools/update-feed.py", "verify-platform", "--feed", feed, "--build", "2"])
+        signed_item = ET.parse(feed).find("./channel/item")
+        command([apps[0] / "Contents/MacOS/UpdateFixture", "--verify-platform-range",
+                 signed_item.findtext("{" + SPARKLE + "}minimumSystemVersion"),
+                 signed_item.findtext("{" + SPARKLE + "}maximumSystemVersion")])
         if tamper == "archive":
             payload = bytearray(archive.read_bytes()); payload[-1] ^= 1; archive.write_bytes(payload)
         elif tamper == "feed":
@@ -323,7 +330,7 @@ def recipe(sdk, timeout, tamper=None, failure=None, space_phase="download"):
                 raise AssertionError("Protected installed KataLog app changed.")
             command(["/usr/bin/codesign", "--verify", "--deep", "--strict", apps[0]])
             result = {"passed": True, "sdkVersion": "2.10.0", "transport": "signed-loopback-http-test-only",
-                    "productionHTTPSQualified": False, "fromBuild": "1", "toBuild": installed_version,
+                    "numericSystemRangeQualified": True, "productionHTTPSQualified": False, "fromBuild": "1", "toBuild": installed_version,
                     "versionReplaced": not rejected, "relaunchedNewVersion": not rejected,
                     "installedBundleMatchesSignedArchive": not rejected, "signatureStrict": True,
                     "tamperedPayloadRejected": tamper,

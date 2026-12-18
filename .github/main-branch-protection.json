@@ -3,19 +3,15 @@
     "strict": true,
     "checks": [
       {
-        "context": "tests (macos-15)",
+        "context": "Tests ARM64 / macOS 27",
         "app_id": 15368
       },
       {
-        "context": "tests (macos-26)",
+        "context": "Package ARM64 / macOS 27",
         "app_id": 15368
       },
       {
-        "context": "Package ARM64 / macos-15",
-        "app_id": 15368
-      },
-      {
-        "context": "Package ARM64 / xcode-27",
+        "context": "Capacité ARM64 / macOS 27",
         "app_id": 15368
       }
     ]

@@ -114,7 +114,13 @@ private final class CollectorEventReader: @unchecked Sendable {
         let output = Pipe(), child = Process()
         pipe = output; process = child
         child.executableURL = runtime.executableURL
-        child.arguments = ["-u", "-B", script.path] + arguments
+        var collectorArguments = arguments
+        if arguments.first == "download", let writerLibrary {
+            // Both GCS and USB resolve the current local annotation after the
+            // bytes are verified. Nothing about the alias goes on the wire.
+            collectorArguments += ["--naming-library", writerLibrary.path]
+        }
+        child.arguments = ["-u", "-B", script.path] + collectorArguments
         child.environment = runtime.environment
         child.standardOutput = output; child.standardError = errors
         // Retain only this app's exact writer lease until the helper exits.

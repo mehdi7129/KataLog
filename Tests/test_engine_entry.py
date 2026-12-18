@@ -14,6 +14,18 @@ SPEC.loader.exec_module(engine)
 
 
 class EngineEntryTests(unittest.TestCase):
+    def test_unsupported_platform_fails_before_dispatch_or_handshake(self):
+        for version, architecture in (("26.9", "arm64"), ("28.0", "arm64"), ("27.0", "x86_64")):
+            with self.subTest(version=version, architecture=architecture), \
+                 patch.object(engine.platform, "mac_ver", return_value=(version, (), architecture)), \
+                 patch.object(engine.platform, "machine", return_value=architecture), \
+                 patch.object(engine.importlib, "import_module") as importer, \
+                 patch.object(engine, "runtime_info") as info, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(engine.main(["usb"]), 78)
+                self.assertEqual(engine.main(["--katalog-runtime-info"]), 78)
+                importer.assert_not_called()
+                info.assert_not_called()
+
     def test_script_path_dispatches_bundled_module_without_reading_source(self):
         for selector, expected in (("/missing/resources/analyzer.py", "analyzer"),
                                    ("/missing/resources/gcs_collect.py", "gcs_collect"),

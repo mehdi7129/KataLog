@@ -654,7 +654,10 @@ struct FlightTrackMap: View {
                             .padding(.top, 95).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         nativeMap
-                            .id(mapRefreshID)
+                            // MapKit caches the accessibility title of a point
+                            // even after its annotation changes. Keep camera
+                            // state outside the map when refreshing the labels.
+                            .id([mapRefreshID.uuidString] + logs.map(\.displayName))
                             .overlay(alignment: .bottomLeading) {
                                 if mappedLogs.count < logs.count {
                                     Text("\(logs.count - mappedLogs.count) logs sans trajectoire")
@@ -814,7 +817,7 @@ struct FlightTrackMap: View {
                                 .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .help("\(alert.message.level) · \(alert.message.text)\nt=\(FlightUIFormat.seconds(alert.message.timestampSeconds))")
+                        .help("\(alert.message.level) · \(alert.message.identifiedText)\nt=\(FlightUIFormat.seconds(alert.message.timestampSeconds))")
                     }
                 }
             }
@@ -838,6 +841,7 @@ struct FlightTrackMap: View {
                 HStack(alignment: .top, spacing: 8) {
                     Text(alert.message.level).font(.system(size: 10, weight: .semibold)).foregroundStyle(style.alertColor(alert.message.level))
                     VStack(alignment: .leading, spacing: 4) {
+                        if let motor = alert.message.motor { MotorLabel(motor: motor, compact: true) }
                         Text(alert.message.text).font(.system(size: 11)).lineLimit(3).textSelection(.enabled)
                         Text("\(alert.log.displayName) · t=\(FlightUIFormat.seconds(alert.message.timestampSeconds)) · position GPS associée")
                             .font(.system(size: 10)).foregroundStyle(style.secondary)

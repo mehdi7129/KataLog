@@ -40,6 +40,28 @@ class StorageTests(unittest.TestCase):
         (self.library / 'import-options.json').write_text(json.dumps({'schemaVersion': 1, 'archiveDirectory': str(self.root / 'chosen-archive')}))
         self.destination = self.root / 'backup.zip'
 
+    def test_tls_trust_is_local_to_this_library_and_cannot_be_enrolled_by_restore(self):
+        profile = 'gcs-local-trust.json'
+        (self.library / profile).write_text('{"required":true,"endpoint":{"host":"source.local"}}')
+        config = self.library / 'gcs-collection.json'
+        settings = dict(json.loads(config.read_text()), requireAuthenticatedPeer=True, authenticatedCacheScope='source-scope')
+        config.write_text(json.dumps(settings))
+        storage.backup(self.library, self.destination)
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertFalse(any(profile in name for name in archive.namelist()))
+        target = self.root / 'fresh'
+        storage.restore(self.destination, target)
+        self.assertTrue(json.loads((target / config.name).read_text())['requireAuthenticatedPeer'])
+        self.assertFalse((target / profile).exists())
+        prior = b'{"required":true,"endpoint":{"host":"local.local"}}'
+        (target / profile).write_bytes(prior)
+        storage.restore(self.destination, target)
+        self.assertEqual((target / profile).read_bytes(), prior)
+        settings['authenticatedCacheScope'] = 27
+        config.write_text(json.dumps(settings))
+        with self.assertRaises(ValueError):
+            storage.backup(self.library, self.destination)
+
     def test_backup_cannot_replace_unindexed_ulog_but_replaces_zip_privately(self):
         path = self.root / 'unindexed.ulg'
         path.write_bytes(b'ULog fixture outside the catalogue')
@@ -155,6 +177,88 @@ class StorageTests(unittest.TestCase):
         self.assertIn('synthetic', original.read_text())
         self.assertFalse((target / 'usb-collection.json').exists())
 
+    def test_gcs_incompatible_writer_refused_before_capture_or_swap(self):
+        queue = self.library / storage.GCS_QUEUE
+        for missing in ('updated_at', 'unique id', 'position', 'metadata key', 'cache pair', 'optional batch', 'optional deadline'):
+            with self.subTest(missing=missing):
+                queue.unlink(missing_ok=True)
+                self.destination.unlink(missing_ok=True)
+                with closing(sqlite3.connect(queue)) as db:
+                    ddl = """PRAGMA user_version=1;
+                        CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
+                        CREATE TABLE batch_cache(batch_id TEXT,identity TEXT, UNIQUE(batch_id,identity));
+                        CREATE TABLE transfers(position INTEGER PRIMARY KEY,id TEXT UNIQUE,state TEXT,batch_id TEXT,
+                            uuid TEXT,remote_path TEXT,destination TEXT,size INTEGER,completed_bytes INTEGER,
+                            remote_busy_until REAL,updated_at REAL NOT NULL,payload BLOB);"""
+                    field, replacement = {'updated_at': ('updated_at REAL NOT NULL,', ''),
+                                          'unique id': ('id TEXT UNIQUE', 'id TEXT'),
+                                          'position': ('position INTEGER PRIMARY KEY', 'position INTEGER'),
+                                          'metadata key': ('key TEXT PRIMARY KEY', 'key TEXT'),
+                                          'optional batch': ('state TEXT,batch_id TEXT,', 'state TEXT,batch_id TEXT NOT NULL,'),
+                                          'optional deadline': ('remote_busy_until REAL,', 'remote_busy_until REAL NOT NULL,'),
+                                          'cache pair': (', UNIQUE(batch_id,identity)', '')}[missing]
+                    db.executescript(ddl.replace(field, replacement))
+                with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'GCS incompatible'):
+                    storage.backup(self.library, self.destination)
+                self.assertFalse(self.destination.exists())
+                # Encode an archive exactly as a previous release could have done.
+                with patch.object(storage, 'validate_gcs_writer'):
+                    storage.backup(self.library, self.destination)
+                with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'GCS incompatible'):
+                    storage.inspect_backup(self.destination)
+                with patch.object(storage, 'capture_state_files', side_effect=AssertionError('swap admitted')):
+                    with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'GCS incompatible'):
+                        storage.restore(self.destination, self.library)
+                self.assertFalse(list(self.library.glob('recovery-*')))
+
+    def test_gcs_payload_limit_includes_the_final_staged_encoding(self):
+        queue = self.library / storage.GCS_QUEUE
+        job = json.loads((self.library / 'gcs-collection.json').read_bytes())['queue'][0]
+        job['state'] = 'queued'
+        with closing(sqlite3.connect(queue)) as db:
+            db.executescript("""PRAGMA user_version=1;
+                CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE batch_cache(batch_id TEXT,identity TEXT, UNIQUE(batch_id,identity));
+                CREATE TABLE transfers(position INTEGER PRIMARY KEY,id TEXT UNIQUE,state TEXT,batch_id TEXT,
+                    uuid TEXT,remote_path TEXT,destination TEXT,size INTEGER,completed_bytes INTEGER,
+                    remote_busy_until REAL,updated_at REAL NOT NULL,payload BLOB);""")
+            job['clientID'] = ''
+            base = json.dumps(job, separators=(',', ':')).encode()
+            job['clientID'] = 'a' * (storage.MAX_GCS_PAYLOAD_BYTES - len(base))
+            payload = json.dumps(job, separators=(',', ':')).encode()
+            self.assertEqual(len(payload), storage.MAX_GCS_PAYLOAD_BYTES)
+            db.execute('INSERT INTO transfers VALUES(1,?,?,?,?,?,?,?,?,?,?,?)',
+                       (job['id'], job['state'], None, job['droneUUID'], job['remotePath'],
+                        job['destination'], job['size'], 0, None, 1, payload))
+            db.commit()
+        storage.backup(self.library, self.destination)
+        # Converting queued to interrupted and adding its message grows the row.
+        with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'capacité du lecteur'):
+            storage.restore(self.destination, self.library)
+        self.assertFalse(list(self.library.glob('recovery-*')))
+        with closing(sqlite3.connect(queue)) as db:
+            db.execute('UPDATE transfers SET payload=?', (payload + b' ',))
+            db.commit()
+        with self.assertRaisesRegex(storage.CorruptLibraryStateError, 'capacité du lecteur'):
+            storage.backup(self.library, self.root / 'oversize.zip')
+
+    def test_legacy_json_preserves_unknown_gcs_states_and_authorizations(self):
+        config = self.library / 'gcs-collection.json'
+        original = json.loads(config.read_bytes())
+        states = ('queued', 'retrying', 'downloading', 'importing', 'downloaded', 'complete', 'failed',
+                  'stopped', 'interrupted', 'pending', 'waiting', 'transferring', 'verifying', 'historique libre')
+        original.update(queue=[dict(original['queue'][0], id=str(i), state=state) for i, state in enumerate(states)],
+                        allowedUUIDs=['1234567890ABCDEF'])
+        config.write_text(json.dumps(original))
+        storage.backup(self.library, self.destination)
+        target = self.root / 'target'
+        storage.restore(self.destination, target)
+        result = json.loads((target / config.name).read_bytes())
+        self.assertEqual([job['state'] for job in result['queue']], ['interrupted'] * 4 + list(states[4:]))
+        self.assertEqual(result['allowedUUIDs'], original['allowedUUIDs'])
+        self.assertTrue(result['queuePaused'])
+        self.assertFalse(result['reconnect'])
+
     def test_legacy_wal_archive_restores_more_than_200_coherent_jobs_without_sidecars(self):
         queue = self.library / 'gcs-queue.sqlite'
         with sqlite3.connect(queue) as db:
@@ -162,18 +266,22 @@ class StorageTests(unittest.TestCase):
                 PRAGMA journal_mode=WAL;
                 PRAGMA user_version=1;
                 CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-                CREATE TABLE batch_cache(batch_id TEXT,identity TEXT);
+                CREATE TABLE batch_cache(batch_id TEXT,identity TEXT, PRIMARY KEY(batch_id,identity));
                 CREATE TABLE transfers(position INTEGER PRIMARY KEY,id TEXT UNIQUE,state TEXT,batch_id TEXT,
                     uuid TEXT,remote_path TEXT,destination TEXT,size INTEGER,completed_bytes INTEGER,
-                    remote_busy_until REAL,payload BLOB);
+                    remote_busy_until REAL,updated_at REAL NOT NULL,payload BLOB);
             """)
             config = json.loads((self.library / 'gcs-collection.json').read_text())
-            for index in range(251):
+            for index in range(253):
                 job = dict(config['queue'][0], id=f'job-{index}', remotePath=f'/fs/microsd/log/{index}.ulg',
                            state='retrying' if index % 2 else 'queued', clientID='synthetic', nextRetryAt=800000000)
-                db.execute('INSERT INTO transfers VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                           (index, job['id'], job['state'], None, job['droneUUID'], job['remotePath'], job['destination'],
-                            job['size'], job['completedBytes'], None, json.dumps(job).encode()))
+                if index == 252:
+                    job['state'] = 'pending'
+                # Earlier restores changed only the SQL column.
+                sql_state = 'interrupted' if index >= 251 else job['state']
+                db.execute('INSERT INTO transfers VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                           (index, job['id'], sql_state, None, job['droneUUID'], job['remotePath'], job['destination'],
+                            job['size'], job['completedBytes'], None, 0, json.dumps(job).encode()))
         db.close()
         storage.backup(self.library, self.destination)
         with zipfile.ZipFile(self.destination) as archive:
@@ -194,11 +302,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(list(target.glob('gcs-queue.sqlite-*')), [])
         with closing(sqlite3.connect(restored.as_uri() + '?mode=ro', uri=True)) as db:
             jobs = list(storage.gcs_rows(db))
-            self.assertEqual(len(jobs), 251)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM transfers WHERE state='interrupted'").fetchone(), (251,))
+            self.assertEqual(len(jobs), 253)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM transfers WHERE state='interrupted'").fetchone(), (252,))
+            self.assertEqual(db.execute("SELECT state FROM transfers WHERE id='job-252'").fetchone(), ('pending',))
         for index, (_, job) in enumerate(jobs):
             self.assertEqual((job['id'], job['state'], job['clientID'], job['nextRetryAt']),
-                             (f'job-{index}', 'interrupted', 'synthetic', 800000000))
+                             (f'job-{index}', 'pending' if index == 252 else 'interrupted', 'synthetic', 800000000))
 
     def test_sqlite_backup_includes_committed_wal_and_configs(self):
         db = sqlite3.connect(self.database)
@@ -247,6 +356,35 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(restored['device'], job['device'])
         self.assertEqual(restored['log'], job['log'])
         self.assertEqual(restored['destination'], job['destination'])
+
+    def test_usb_recovery_token_remains_owned_by_original_generation(self):
+        token = '00000000-1111-2222-3333-444444444444'
+        directory = self.library / ('restored-ulogs-' + token.replace('-', ''))
+        directory.mkdir()
+        blob = b'ULog synthetic recovered'
+        import hashlib
+        digest = hashlib.sha256(blob).hexdigest()
+        copy = directory / (digest + '.ulg')
+        copy.write_bytes(blob)
+        old_path = str(self.root / 'missing.ulg')
+        job = dict(id='test', state='interrupted', bytes=len(blob), destination=str(self.root / 'usb'),
+                   clientID='Beta', localPath=str(copy), sha256=digest, analysisPending=True,
+                   pendingRecovery=dict(token=token, previousPath=old_path, previousBytes=3),
+                   device=dict(identity='uid:0123456789ABCDEF', systemID=1, componentID=1, label='B'),
+                   log=dict(id=7, timeUTC=1700000000, size=len(blob)))
+        (self.library / 'usb-collection.json').write_text(json.dumps({'schemaVersion': 1, 'queue': [job]}))
+        for included in (True, False):
+            target = self.root / ('fresh-' + str(included))
+            storage.backup(self.library, self.destination, include_ulog=included)
+            storage.restore(self.destination, target)
+            row = json.loads((target / 'usb-collection.json').read_bytes())['queue'][0]
+            self.assertNotIn('pendingRecovery', row)
+            if included:
+                self.assertTrue(Path(row['localPath']).is_relative_to(target))
+                self.assertEqual(Path(row['localPath']).read_bytes(), blob)
+            else:
+                self.assertEqual((row['localPath'], row['bytes']), (old_path, 3))
+            self.assertEqual(copy.read_bytes(), blob)
 
     def test_backup_inspects_same_verified_capture_without_second_database_copy(self):
         original = storage.shutil.copyfileobj

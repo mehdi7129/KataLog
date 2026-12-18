@@ -41,6 +41,7 @@ struct FlightDetailView: View {
     @State private var messageSearch = ""
     @State private var messageLevel = "Tous"
     @State private var messageFamily: String?
+    @State private var messageMotor: MotorReference?
     @State private var parameterSearch = ""
     @State private var topicSearch = ""
     @State private var selectedMessageID: String?
@@ -112,12 +113,13 @@ struct FlightDetailView: View {
         .sheet(item: $editingIdentity) { target in DroneNumberEditor(target: target, store: store.annotations) }
         .onChange(of: session.log?.id) { _, _ in
             tab = .overview; selectedMessageID = nil
-            messageSearch = ""; messageLevel = "Tous"; messageFamily = nil
+            resetMessageFilters()
             topicSearch = ""; parameterSearch = ""; exportError = nil
         }
         .onChange(of: messageSearch) { _, _ in selectedMessageID = nil }
         .onChange(of: messageLevel) { _, _ in selectedMessageID = nil }
         .onChange(of: messageFamily) { _, _ in selectedMessageID = nil }
+        .onChange(of: messageMotor) { _, _ in selectedMessageID = nil }
         .onChange(of: views.state.advancedMode) { _, enabled in
             if enabled != true && ![FlightDetailTab.overview, .messages, .curves].contains(tab) { tab = .overview }
         }
@@ -249,15 +251,24 @@ struct FlightDetailView: View {
 
     private func overview(_ log: FlightLog) -> some View {
         let selected = log.messages.first { $0.id == selectedMessageID }
+        let assessment = log.assessment
         return VStack(alignment: .leading, spacing: 18) {
+            FlightMotorView(log: log) { motor in
+                resetMessageFilters()
+                messageMotor = motor
+                tab = .messages
+            }
             FlightNotesPanel(log: log, store: store.annotations)
             FlightPanel {
                 HStack(alignment: .top, spacing: 28) {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack { LogAssessmentBadge(log: log); LibraryHelpButton(title: "Niveau des signaux enregistrés", text: LibraryHelp.assessment) }
-                        Text(log.assessment.reason).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        if views.state.advancedMode == true && log.assessment.untranslatedEventCount > 0 {
-                            Text("\(log.assessment.untranslatedEventCount) événements PX4 sans traduction disponible").font(.caption).foregroundStyle(style.secondary)
+                        if let motor = log.messages.first(where: { $0.text == assessment.primaryText })?.motor {
+                            MotorLabel(motor: motor, compact: true)
+                        }
+                        Text(assessment.reason).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        if views.state.advancedMode == true && assessment.untranslatedEventCount > 0 {
+                            Text("\(assessment.untranslatedEventCount) événements PX4 sans traduction disponible").font(.caption).foregroundStyle(style.secondary)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 8) {
@@ -292,6 +303,7 @@ struct FlightDetailView: View {
                             Text(selected.position == nil ? "Sans position associée" : "Position GPS associée")
                                 .font(.system(size: 10)).foregroundStyle(style.secondary)
                         }
+                        if let motor = selected.motor { MotorLabel(motor: motor).textSelection(.enabled) }
                         Text(selected.text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                         if let source = selected.source {
                             Text("Source : \(source == "ULog:logging_tagged" ? "message avec tag" : "message textuel")\(selected.tag.map { " · tag " + String($0) } ?? "")")
@@ -358,6 +370,7 @@ struct FlightDetailView: View {
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(FlightUIFormat.seconds(message.timestampSeconds))
                                                 .font(.system(size: 10, design: .monospaced)).foregroundStyle(style.secondary)
+                                            if let motor = message.motor { MotorLabel(motor: motor, compact: true) }
                                             Text(message.title).font(.system(size: 11, weight: .medium)).lineLimit(3)
                                             Text(message.family).font(.system(size: 9)).foregroundStyle(style.secondary)
                                         }
@@ -371,7 +384,7 @@ struct FlightDetailView: View {
                         }
                     }
                 }
-                Button { tab = .messages } label: {
+                Button { resetMessageFilters(); tab = .messages } label: {
                     Label("Tous les messages · \(log.messages.count)", systemImage: "text.bubble")
                         .font(.system(size: 11, weight: .medium))
                 }
@@ -380,12 +393,19 @@ struct FlightDetailView: View {
         }
     }
 
+    private func resetMessageFilters() {
+        messageSearch = ""
+        messageLevel = "Tous"
+        messageFamily = nil
+        messageMotor = nil
+    }
+
     private func filteredMessages(_ log: FlightLog) -> [LogMessage] {
         let query = messageSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         return log.messages.filter {
             (messageLevel == "Tous" || $0.level == messageLevel || (messageLevel == "Alertes" && $0.isAlert)) &&
             (messageFamily == nil || $0.family == messageFamily) &&
-            (query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) || $0.family.localizedCaseInsensitiveContains(query))
+            $0.matchesFlightSearch(query, motor: messageMotor)
         }.sorted { $0.timestampSeconds < $1.timestampSeconds }
     }
 
@@ -404,8 +424,18 @@ struct FlightDetailView: View {
                     ForEach(Set(log.messages.map(\.family)).sorted(), id: \.self) { Text($0).tag(Optional($0)) }
                 }
                 .frame(width: 205).accessibilityIdentifier("flight.messages.family")
-                Button("Réinitialiser") { messageSearch = ""; messageLevel = "Tous"; messageFamily = nil }
-                    .controlSize(.small).disabled(messageSearch.isEmpty && messageLevel == "Tous" && messageFamily == nil)
+                Button("Réinitialiser", action: resetMessageFilters)
+                    .controlSize(.small).disabled(messageSearch.isEmpty && messageLevel == "Tous" && messageFamily == nil && messageMotor == nil)
+                if let motor = messageMotor {
+                    Button {
+                        messageMotor = nil
+                    } label: {
+                        Label(motor.reference ?? (motor.address.isEmpty ? motor.label : motor.address), systemImage: "xmark.circle.fill")
+                    }
+                    .controlSize(.small).help("Retirer le filtre · \(motor.description)")
+                    .accessibilityLabel("Retirer le filtre · \(motor.label) · \(motor.address)")
+                    .accessibilityIdentifier("flight.motors.removeFilter")
+                }
                 }
             }
             Text("\(visible.count) / \(log.messages.count) messages · temps relatif en secondes")
@@ -432,6 +462,7 @@ struct FlightDetailView: View {
                                         .controlSize(.small).accessibilityIdentifier("flight.messageMap.\(message.id)")
                                     }
                                 }
+                                if let motor = message.motor { MotorLabel(motor: motor).textSelection(.enabled) }
                                 Text(message.text).font(.system(size: 12, design: .monospaced)).lineSpacing(3)
                                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -611,6 +642,9 @@ struct FlightDetailView: View {
                     detailLine("Nom source", log.droneName)
                     detailLine("Identité contrôleur ULog", log.droneID)
                     if let gcs = log.metadata["gcsUUID"] { detailLine("Identité GCS vérifiée", gcs) }
+                    else if let gcs = log.annotationGCSUUID {
+                        detailLine(log.annotationGCSSource == "collection" ? "Identité GCS liée par la collecte" : "Identité GCS liée par le contrôleur", gcs)
+                    }
                     Button("Modifier le numéro du drone…") { editingIdentity = DroneIdentityTarget(log: log) }
                         .controlSize(.small).accessibilityIdentifier("flight.identifyFromSource")
                     detailLine("Taille", ByteCountFormatter.string(fromByteCount: log.sizeBytes, countStyle: .file))
@@ -694,7 +728,7 @@ struct FlightDetailView: View {
         guard !isExporting, !store.isExporting else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [html ? .html : .json]
-        panel.nameFieldStringValue = "KataLog-\((log.fileName as NSString).deletingPathExtension).\(html ? "html" : "json")"
+        panel.nameFieldStringValue = FlightExportMetadata(log).filename(html: html)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var selection = FleetSnapshot.empty
         selection.logs = [log]

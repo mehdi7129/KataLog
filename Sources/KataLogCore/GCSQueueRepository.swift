@@ -1,6 +1,12 @@
 import Foundation
 import SQLite3
 
+/// The transfer statement cannot be compiled against this database. Transient
+/// I/O errors and failed transaction commits retain their usual failure path.
+public struct GCSIncompatibleWriter: LocalizedError {
+    public var errorDescription: String? { "Le schéma de la file GCS ne permet pas d’enregistrer les transferts." }
+}
+
 public struct GCSQueueCounts: Sendable {
     public let progress: GCSBatchProgress
     public let retryable: Int
@@ -96,7 +102,7 @@ public final class GCSQueueRepository: @unchecked Sendable {
         do { for transfer in transfers {
             let payload = try encoder.encode(transfer)
             if encoded[transfer.id] == payload { continue }
-            let statement = try prepare("INSERT INTO transfers(id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,remote_busy_until,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,batch_id=excluded.batch_id,uuid=excluded.uuid,remote_path=excluded.remote_path,destination=excluded.destination,size=excluded.size,completed_bytes=excluded.completed_bytes,remote_busy_until=excluded.remote_busy_until,updated_at=excluded.updated_at,payload=excluded.payload")
+            let statement = try prepare("INSERT INTO transfers(id,state,batch_id,uuid,remote_path,destination,size,completed_bytes,remote_busy_until,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,batch_id=excluded.batch_id,uuid=excluded.uuid,remote_path=excluded.remote_path,destination=excluded.destination,size=excluded.size,completed_bytes=excluded.completed_bytes,remote_busy_until=excluded.remote_busy_until,updated_at=excluded.updated_at,payload=excluded.payload", transferWrite: true)
             defer { sqlite3_finalize(statement) }
             bind(transfer.id, at: 1, to: statement); bind(transfer.state, at: 2, to: statement)
             bind(transfer.batchID, at: 3, to: statement)
@@ -134,7 +140,9 @@ public final class GCSQueueRepository: @unchecked Sendable {
 
     public func retainedTransfers(terminalLimit: Int = 200) throws -> [GCSTransfer] {
         lock.lock(); defer { lock.unlock() }
-        let statement = try prepare("SELECT payload FROM transfers WHERE state IN (\(Self.retainedStates)) OR remote_busy_until > ? OR id IN (SELECT id FROM transfers WHERE state NOT IN (\(Self.retainedStates)) ORDER BY position DESC LIMIT ?) ORDER BY position")
+        // A dismissed transfer can still own a running GCS session. Keep that
+        // lock in the scheduler, without filling the terminal history window.
+        let statement = try prepare("SELECT payload FROM transfers WHERE state IN (\(Self.retainedStates)) OR remote_busy_until > ? OR id IN (SELECT id FROM transfers WHERE state NOT IN (\(Self.retainedStates)) AND state <> '\(GCSTransferState.dismissed.rawValue)' ORDER BY position DESC LIMIT ?) ORDER BY position")
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
         sqlite3_bind_int(statement, 2, Int32(max(0, min(terminalLimit, 1_000))))
@@ -274,6 +282,14 @@ public final class GCSQueueRepository: @unchecked Sendable {
         // Terminal successes and queued work need no JSON parsing. For partial work,
         // SQLite reads the existing phase fields without materializing the history in Swift.
         // This keeps the v1 schema/settings and read-only backup compatibility intact.
+        let localFraction = "MIN(1.0, MAX(0.0, CAST(completed_bytes AS REAL)/size))"
+        let phaseFraction = """
+            CASE WHEN json_extract(CAST(payload AS TEXT),'$.phaseTotal') > 0
+                 THEN MIN(1.0, MAX(0.0, COALESCE(
+                         CAST(json_extract(CAST(payload AS TEXT),'$.phaseBytes') AS REAL) /
+                         CAST(json_extract(CAST(payload AS TEXT),'$.phaseTotal') AS REAL),0.0)))
+                 ELSE 0.0 END
+            """
         let statement = try prepare("""
             SELECT COUNT(*),COALESCE(SUM(state IN (\(Self.successfulStates))),0),
                    COALESCE(SUM(state IN (\(Self.failedStates))),0),
@@ -282,17 +298,20 @@ public final class GCSQueueRepository: @unchecked Sendable {
                    COALESCE(SUM(CAST(size AS REAL)),0),COALESCE(SUM(CAST(completed_bytes AS REAL)),0),
                    COALESCE(SUM(CAST(size AS REAL) * (
                        CASE WHEN state IN (\(Self.successfulStates)) THEN 1.0
-                            WHEN state IN (\(Self.pendingStates)) OR size <= 0 THEN 0.0
+                            WHEN size <= 0 OR state = '\(GCSTransferState.queued.rawValue)' THEN 0.0
+                            WHEN state = '\(GCSTransferState.retrying.rawValue)' AND NOT COALESCE(
+                                json_extract(CAST(payload AS TEXT),'$.directRequested') = 1 AND
+                                json_extract(CAST(payload AS TEXT),'$.phase') IN ('direct','verification'), 0) THEN 0.0
                             ELSE MIN(0.99, MAX(0.0,
                                 CASE json_extract(CAST(payload AS TEXT),'$.phase')
-                                WHEN '\(GCSTransferPhase.drone.rawValue)' THEN 0.5 *
-                                    CASE WHEN json_extract(CAST(payload AS TEXT),'$.phaseTotal') > 0
-                                         THEN MIN(1.0, MAX(0.0, COALESCE(
-                                             CAST(json_extract(CAST(payload AS TEXT),'$.phaseBytes') AS REAL) /
-                                             CAST(json_extract(CAST(payload AS TEXT),'$.phaseTotal') AS REAL),0.0)))
-                                         ELSE 0.0 END
-                                WHEN '\(GCSTransferPhase.http.rawValue)' THEN 0.5 + 0.5 * MIN(1.0,MAX(0.0,CAST(completed_bytes AS REAL)/size))
-                                ELSE MIN(1.0,MAX(0.0,CAST(completed_bytes AS REAL)/size)) END)) END
+                                WHEN '\(GCSTransferPhase.drone.rawValue)' THEN 0.5 * (\(phaseFraction))
+                                WHEN '\(GCSTransferPhase.http.rawValue)' THEN 0.5 + 0.5 * \(localFraction)
+                                WHEN '\(GCSTransferPhase.direct.rawValue)' THEN
+                                    CASE WHEN json_extract(CAST(payload AS TEXT),'$.readback') = 1 THEN 0.5 ELSE 1.0 END * \(localFraction)
+                                WHEN '\(GCSTransferPhase.verification.rawValue)' THEN
+                                    CASE WHEN json_extract(CAST(payload AS TEXT),'$.readback') = 1
+                                         THEN 0.5 + 0.5 * (\(phaseFraction)) ELSE \(localFraction) END
+                                ELSE \(localFraction) END)) END
                    )),0)
             FROM transfers WHERE batch_id=?
             """)
@@ -357,9 +376,11 @@ public final class GCSQueueRepository: @unchecked Sendable {
                      Double(max(0, item.size)), Double(min(max(0, item.size), max(0, item.completedBytes))), Double(max(0, item.size)) * item.workFraction]
         for index in values.indices { values[index] += direction * delta[index] }
     }
-    private func prepare(_ sql: String) throws -> OpaquePointer {
+    private func prepare(_ sql: String, transferWrite: Bool = false) throws -> OpaquePointer {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw AnalysisError.engine("Requête de file SQLite invalide.") }
+        let result = sqlite3_prepare_v2(database, sql, -1, &statement, nil)
+        if transferWrite, result == SQLITE_ERROR { throw GCSIncompatibleWriter() }
+        guard result == SQLITE_OK, let statement else { throw AnalysisError.engine("Requête de file SQLite invalide.") }
         return statement
     }
     private func execute(_ sql: String) throws {

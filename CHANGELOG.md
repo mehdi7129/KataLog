@@ -1,12 +1,28 @@
 # Changelog
 
-Version publiée : **0.9.0**, build **28**, le **14 novembre 2026**.
 [Télécharger KataLog](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Instructions de mise à jour](docs/UPDATING.md).
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.9.1
+## 0.10.0 · build 33
+
+[Compatibilité, installation et vérifications](docs/RELEASE-0.10.0.md)
+
+- **Synthèse → Moteurs** relie chaque signal Aqua au moteur identifié dans le log. Les messages conservent le texte du firmware, le nœud CAN, l’index et le paramètre utilisé. Une référence absente ou ambiguë est signalée.
+- Les nouvelles copies incluent l’alias du drone identifié et l’heure de début du log quand elle est connue. Le Finder reprend l’horodatage GPS de l’Historique. Les anciens fichiers gardent leur nom.
+- **Exporter ce log** propose l’alias actuel et la date du vol pour les fichiers JSON et HTML, y compris pour les logs déjà dans l’Historique.
+- La carte et l’Historique retrouvent le nom attribué en collecte aux Aqua dont le contrôleur est confirmé.
+- Les logs en cours d’écriture attendent une taille stable dans la même file.
+- Lecture directe des logs PX4 compatibles avec reprise, contrôle d’identité et vérification par CRC ou relecture intégrale.
+- **Vider la file** retire les demandes en attente ou en échec et conserve les copies locales.
+- Les copies vérifiées de plus de 1 Gio restent disponibles sans lancer une analyse hors limite.
+- Cible unique macOS 27.x sur Apple Silicon pour l’app, le moteur, la CI et Sparkle.
+- Restauration GCS avec vérification de l’écriture avant remplacement, conservation des états historiques et reprise depuis une bibliothèque en erreur.
+- Copie USB absente signalée, réassociation ou recollecte avec contrôle du SHA d’origine et conservation du job.
+- Contrôle des octets réellement lus pendant l’import et information sur les volumes qui ne protègent pas le JSON exporté.
+
+## 0.9.1 · candidat historique, non publié
 
 - Distribution native Apple Silicon pour macOS 15 et versions ultérieures.
 - Sauvegarde des copies GCS et USB vérifiées, reprise des files après restauration et reprise locale des analyses USB.

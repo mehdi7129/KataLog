@@ -29,7 +29,7 @@ enum ReportInteraction {
             if (level === 'ERROR+' && rank(message.level) < 5) return false;
             if (level === 'WARNING+' && rank(message.level) < 4) return false;
             if (level && !['ALERTS','ERROR+','WARNING+'].includes(level) && message.level !== level) return false;
-            return !search || matchesLog || norm([message.text,message.title,message.family].join(' ')).includes(search);
+            return !search || matchesLog || norm([message.text,message.title,message.family,message.motorLabel].join(' ')).includes(search);
           });
           if (hasMessageFilter && !messages.length && !(matchesLog && !family && !level)) return [];
           return [{log,messages,messageScoped:hasMessageFilter || (log.selectionIncludesEvents ?? log.selectionIncludesFailsafe) === false,
@@ -112,10 +112,14 @@ enum ReportInteraction {
       function groupCounts(selected) {
         const groups = new Map();
         for (const {log,messages} of selected) for (const message of messages) {
-          if (!groups.has(message.groupKey)) groups.set(message.groupKey,{messages:0,logs:new Set(),byLog:new Map()});
+          if (!groups.has(message.groupKey)) groups.set(message.groupKey,{messages:0,logs:new Set(),byLog:new Map(),motors:new Map()});
           const group=groups.get(message.groupKey);
           group.messages++; group.logs.add(log.id);
           group.byLog.set(log.id,(group.byLog.get(log.id)||0)+1);
+          if(message.motorLabel) {
+            if(!group.motors.has(log.id)) group.motors.set(log.id,new Set());
+            group.motors.get(log.id).add(message.motorLabel);
+          }
         }
         return groups;
       }
@@ -201,7 +205,10 @@ enum ReportInteraction {
             const tone=rank(message.level)>=5?'danger':rank(message.level)>=4?'warning':'neutral';
             const level=el('td'),family=el('td','',message.family);level.append(el('span','severity '+tone,message.level));
             if(message.sourceFamily)family.append(el('small','','Manuelle · détectée : '+message.sourceFamily));
-            row.append(el('td','mono',Number.isFinite(message.timeSeconds)?message.timeSeconds.toFixed(2):'non disponible'),level,family,el('td','raw',message.text));content.body.append(row);
+            const source=el('td','raw');
+            if(message.motorLabel)source.append(el('strong','',message.motorLabel),el('br'));
+            source.append(document.createTextNode(message.text));
+            row.append(el('td','mono',Number.isFinite(message.timeSeconds)?message.timeSeconds.toFixed(2):'non disponible'),level,family,source);content.body.append(row);
           }
           target.replaceChildren(pager(card,page,'message',hydrateLog),content.wrap);target.hidden=false;
         }
@@ -215,7 +222,9 @@ enum ReportInteraction {
             const row=el('tr','group-occurrence');row.dataset.log=id;
             const cell=el('td'),link=el('a','',log.fileName+' · '+log.date);link.href='#'+logCard.id;link.dataset.openLog=logCard.id;
             link.addEventListener('click',()=>{logCard.open=true;hydrateLog(logCard);});cell.append(link);
-            row.append(el('td','',log.droneName),cell,el('td','occurrence-message-count',integer.format(group.byLog.get(id))));content.body.append(row);
+            const drone=el('td','',log.droneName);
+            for(const motor of group.motors.get(id)||[])drone.append(el('small','',motor));
+            row.append(drone,cell,el('td','occurrence-message-count',integer.format(group.byLog.get(id))));content.body.append(row);
           }
           target.replaceChildren(pager(card,page,'log',hydrateGroup),content.wrap);target.hidden=false;
         }
@@ -316,6 +325,8 @@ enum ReportInteraction {
           for (const card of cards) {
             const item = byLog.get(card.dataset.log); card.hidden = !item;
             if (!item) {clearDetail(card,'.lazy-message-table');continue;}
+            const faults=card.querySelector('.motor-faults');
+            if(faults)faults.hidden=item.messageScoped;
             card.querySelector('.visible-message-count').textContent = count(item.messages.length,'message');
             const signal=assessment(item),badge=card.querySelector('.log-assessment');
             badge.textContent=assessmentLabel(signal);badge.className='log-assessment '+assessmentTone(signal);

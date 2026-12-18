@@ -27,6 +27,7 @@ from pymavlink.dialects.v20 import common as mavlink
 
 from gcs_collect import (CollectionError, Cancelled, MAGIC, cache_record, hash_file,
                          recover_pending_commit, same_file_identity, sync_directory,
+                         read_local_manifest, record_matches_source, receipt_target, publication_target,
                          validate_destination, require_download_space, emit)
 
 HEARTBEAT_TIMEOUT = 5.0
@@ -315,7 +316,9 @@ def target_for(destination, identity, entry):
     return target
 
 
-def download(session, identity, entry, destination):
+def download(session, identity, entry, destination, expected_sha=None, *, naming_library=None):
+    if expected_sha is not None and not re.fullmatch(r'[0-9a-f]{64}', expected_sha):
+        raise CollectionError('Empreinte historique du log USB invalide.')
     valid_identity(identity)
     if session.identity != identity:
         raise CollectionError('Un autre contrôleur USB est connecté. Reconnecter celui de ce téléchargement.')
@@ -328,21 +331,34 @@ def download(session, identity, entry, destination):
     target = target_for(destination, identity, entry)
     source = {'uuid': identity, 'path': f"mavlink-log://{entry['id']}/{entry['timeUTC']}",
               'size': entry['size'], 'transport': 'usb-mavlink-log', **entry}
-    recover_pending_commit(target, source)
-    cached = cache_record(target, source)
-    if cached:
-        emit('downloaded', localPath=str(target), sha256=cached['sha256'], bytes=entry['size'], cached=True)
-        return
-    if target.exists():
-        raise CollectionError('Un fichier USB non vérifié existe déjà à destination ; il est conservé.')
-    manifest = target.with_name(target.name + '.katalog.json')
     pending = target.with_name(target.name + '.katalog.pending.json')
-    if manifest.exists() or manifest.is_symlink():
-        raise CollectionError('Un manifeste USB existe déjà sans fichier vérifié ; il est conservé.')
+    if expected_sha is not None and (pending.exists() or pending.is_symlink()):
+        previous = read_local_manifest(pending)
+        if not record_matches_source(previous, source) or previous['sha256'] != expected_sha:
+            raise CollectionError('La finalisation USB en attente diffère du SHA historique.')
+    recover_pending_commit(target, source)
+    cached_target = receipt_target(target, source)
+    cached = cache_record(cached_target, source)
+    if cached:
+        if expected_sha is not None and cached['sha256'] != expected_sha:
+            raise CollectionError('La copie USB en cache diffère du SHA historique.')
+        emit('downloaded', localPath=str(cached_target), sha256=cached['sha256'], bytes=entry['size'], cached=True)
+        return
+    if cached_target.exists():
+        raise CollectionError('Un fichier USB non vérifié existe déjà à destination ; il est conservé.')
+    manifest = cached_target.with_name(cached_target.name + '.katalog.json')
+    retained_manifest = manifest.exists() or manifest.is_symlink()
+    if retained_manifest:
+        # Removing a copy in Finder leaves its receipt behind. Only repair the
+        # missing file under a receipt that matches both the job and inventory.
+        record = read_local_manifest(manifest) if expected_sha and not manifest.is_symlink() else None
+        if not record_matches_source(record, source) or record['sha256'] != expected_sha:
+            raise CollectionError('Un manifeste USB existe déjà sans fichier vérifié ; il est conservé.')
     require_download_space(target, entry['size'])
     part = target.with_name(target.name + '.' + uuid.uuid4().hex + '.part')
     pending_created = False
     transaction = {}
+    published = target
     try:
         with part.open('xb') as stream:
             session.transfer(entry, stream)
@@ -351,26 +367,36 @@ def download(session, identity, entry, destination):
             raise CollectionError('Le log USB a changé pendant le transfert ; actualiser l’inventaire avant de recommencer.')
         session.revalidate_identity()
         digest = hash_file(part)  # Includes strict ULog magic check; BIN never imports.
+        if expected_sha is not None and digest != expected_sha:
+            raise CollectionError('Le contenu reçu diffère du SHA historique du log USB.')
         stat = part.stat()
         transaction = {'part': part.name, 'device': stat.st_dev, 'inode': stat.st_ino}
         record = {'source': source, 'sha256': digest, 'transaction': transaction,
                   'collectedAt': time.time(), 'device': session.device_info()}
+        published = publication_target(target, part, record, naming_library,
+                                       retained=cached_target if retained_manifest else None)
+        manifest = published.with_name(published.name + '.katalog.json')
         with pending.open('x') as stream:
             pending_created = True
             json.dump(record, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
         sync_directory(target.parent)
-        os.link(part, target)  # Refuse overwrite even if a concurrent writer won.
+        os.link(part, published)  # Refuse overwrite even if a concurrent writer won.
         sync_directory(target.parent)
         part.unlink()
-        os.link(pending, manifest)  # Exclusive manifest publication too.
+        if retained_manifest:
+            proof = cache_record(published, source)
+            if proof is None or proof['sha256'] != digest:
+                raise CollectionError('Le manifeste USB a changé pendant la réparation.')
+        else:
+            os.link(pending, manifest)  # Exclusive manifest publication too.
         pending.unlink()
         sync_directory(target.parent)
-        emit('downloaded', localPath=str(target), sha256=digest, bytes=entry['size'], cached=False)
+        emit('downloaded', localPath=str(published), sha256=digest, bytes=entry['size'], cached=False)
     finally:
         part.unlink(missing_ok=True)
-        if pending_created and not same_file_identity(target, transaction):
+        if pending_created and not same_file_identity(published, transaction):
             pending.unlink(missing_ok=True)
 
 
@@ -388,6 +414,8 @@ def main(argv=None):
     parser.add_argument('--time-utc', type=int)
     parser.add_argument('--size', type=int)
     parser.add_argument('--destination')
+    parser.add_argument('--naming-library')
+    parser.add_argument('--expected-sha256')
     args = parser.parse_args(argv)
     old_handlers = {sig: signal.signal(sig, cancelled) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -405,7 +433,9 @@ def main(argv=None):
                     session.revalidate_identity()
                     emit('usb_inventory', device=session.device_info(), logs=logs)
                 else:
-                    download(session, args.identity, {'id': args.log_id, 'timeUTC': args.time_utc, 'size': args.size}, args.destination)
+                    entry = {'id': args.log_id, 'timeUTC': args.time_utc, 'size': args.size}
+                    download(session, args.identity, entry, args.destination, args.expected_sha256,
+                             naming_library=args.naming_library)
         return 0
     except Cancelled as error:
         emit('error', message=str(error), retryable=False, cancelled=True)

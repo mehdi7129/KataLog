@@ -17,10 +17,11 @@ import struct
 import unicodedata
 import uuid
 from signal_assessment import SignalAccumulator
+from motor_references import mark_unavailable, matches_record, message_evidence
 
 QUERY_VERSION = 1
 PROJECTION_VERSION = 8
-MESSAGE_METADATA_FIELDS = ('source', 'tag', 'rawTimestamp', 'rawLogLevel', 'sourceIndex')
+MESSAGE_METADATA_FIELDS = ('source', 'tag', 'rawTimestamp', 'rawLogLevel', 'sourceIndex', 'motor')
 MAX_QUERY_BYTES = 4 * 1024 * 1024
 MAX_PAGE_SIZE = 200
 MAX_MAP_PAGE_SIZE = 5000
@@ -41,7 +42,7 @@ def classification_key(message):
     return "text-v1:" + str(len(level.encode("utf-8"))) + ":" + level + " ".join(str(message.get("text", "")).split())
 
 
-def initialize(db):
+def initialize(db, *, collected_log_id=None):
     import library_clients, library_proximity
     library_clients.initialize(db)
     library_proximity.initialize(db)
@@ -198,6 +199,7 @@ def initialize(db):
         for identity, parser, summary in db.execute('SELECT log_id,parser_version,summary FROM flight_details'):
             project_events(db, identity, parser, summary)
         db.execute("DELETE FROM kl_dirty")
+        refresh_collection_links(db)
         db.execute("INSERT INTO kl_meta(key,value) VALUES('initialized','1')")
         db.execute("UPDATE kl_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
         db.commit()
@@ -235,7 +237,8 @@ def initialize(db):
                     db.execute('DELETE FROM kl_events WHERE log_id=?', (identity,))
                     db.execute('DELETE FROM kl_event_cache WHERE log_id=?', (identity,))
             db.execute("DELETE FROM kl_dirty WHERE log_id=?", (identity,))
-        if dirty:
+        links_changed = refresh_collection_links(db, collected_log_id)
+        if dirty or links_changed:
             if summaries_changed:
                 refresh_rollups(db)
                 refresh_presence(db, changed_definitions)
@@ -266,6 +269,103 @@ def initialize(db):
             db.execute("UPDATE kl_meta SET value=? WHERE key='projectionVersion'", (str(PROJECTION_VERSION),))
             db.execute("UPDATE kl_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
         db.commit()
+
+
+def collection_receipts(db, file_size=None):
+    """Read verified copies from the local queue, never from a path or a user label."""
+    from contextlib import closing
+    from library_storage import GCS_QUEUE, gcs_rows
+    database = db.execute('PRAGMA database_list').fetchone()[2]
+    if not database:
+        return None
+    queue = Path(database).parent / GCS_QUEUE
+    if queue.is_symlink() or not queue.is_file():
+        return None
+    receipts = {}
+    try:
+        with closing(sqlite3.connect(queue.as_uri() + '?mode=ro', uri=True, timeout=.25)) as reader:
+            reader.execute('PRAGMA trusted_schema=OFF')
+            for _, job in gcs_rows(reader, file_size=file_size):
+                # The collector persists "importing" after verifying the complete
+                # copy, before the scan publishes this very index.
+                if (job['state'] not in ('complete', 'importing', 'downloaded')
+                        or not job.get('sha256') or not job.get('localPath')
+                        or not 0 < job['size'] == job['completedBytes']):
+                    continue
+                key = (job['sha256'], job['size'])
+                identity = job['droneUUID'].upper()
+                if receipts.setdefault(key, identity) != identity:
+                    receipts[key] = None  # Two incompatible receipts for the same bytes.
+    except (OSError, sqlite3.Error, ValueError, RecursionError):
+        # The queue is optional. An unreadable queue must not block the library
+        # or publish a partial set of links.
+        return None
+    return receipts
+
+
+def matches_aqua_controller(controller, uuid):
+    """The full manufacturer encoding, never a filename or a short ID."""
+    return bool(uuid and re.fullmatch(r'[0-9A-F]{24}', uuid) and uuid not in ('0' * 24, 'F' * 24)
+                and controller.lower() == '000600000000' + bytes.fromhex(uuid)[::-1].hex())
+
+
+def collection_link(log, receipts):
+    metadata = log.get('metadata', {})
+    key = (log['id'], log.get('sizeBytes'))
+    if (key not in receipts or metadata.get('ver_hw') != 'SYSTORK_AQUADRONE'
+            or metadata.get('gcsUUID') or log.get('status') == 'error'):
+        return None, 'unavailable'
+    uuid = receipts[key]
+    if (matches_aqua_controller(log['droneID'], uuid)
+            and log['droneID'].lower() == str(metadata.get('sys_uuid', '')).lower()):
+        return uuid, 'collected'
+    # A contradiction for this file also prevents borrowing a sibling's link.
+    return None, 'collection-conflict'
+
+
+def refresh_collection_links(db, log_id=None):
+    """Backfill only derived links for Aqua controllers lacking dance_status.
+
+    A receipt and the exact manufacturer encoding must agree. Keep both the
+    recorded metadata and the annotation file intact. The normal controller
+    resolver handles older logs, conflicts, and user edits at query time.
+    """
+    eligible = """drone_id GLOB '000600000000*' AND ((gcs_status='unavailable' AND gcs_uuid IS NULL)
+                  OR gcs_status IN ('collected','collection-conflict'))"""
+
+    def candidate(digest):
+        row = db.execute('SELECT gcs_uuid,gcs_status,summary_projection FROM kl_logs WHERE id=? AND ' + eligible,
+                         (digest,)).fetchone()
+        if row:
+            return row[:2], json.loads(row[2])
+
+    if log_id is None:
+        if not db.execute('SELECT 1 FROM kl_logs WHERE ' + eligible + ' LIMIT 1').fetchone():
+            return False
+        receipts = collection_receipts(db)
+        if receipts is None:
+            return False
+        targets = {digest for digest, _ in receipts}
+        targets.update(row[0] for row in db.execute("SELECT id FROM kl_logs WHERE gcs_status IN ('collected','collection-conflict')"))
+        candidates = (candidate(digest) for digest in targets)
+    else:
+        # The navigation index is prepared once on startup. A later collection
+        # or detail refresh only needs to validate the file it just published.
+        current = candidate(log_id)
+        if not current:
+            return False
+        receipts = collection_receipts(db, current[1].get('sizeBytes'))
+        if receipts is None:
+            return False
+        candidates = (current,)
+    changes = []
+    for previous, log in filter(None, candidates):
+        link = collection_link(log, receipts)
+        if link != previous:
+            changes.append((*link, log['id']))
+    if changes:
+        db.executemany("UPDATE kl_logs SET gcs_uuid=?,gcs_status=? WHERE id=?", changes)
+    return bool(changes)
 
 
 def project_log(db, identity, summary, definition_cache=None):
@@ -423,6 +523,8 @@ def project_events(db, identity, parser_version, summary):
         # An old or damaged optional cache must not block all canonical
         # library queries or leave a partly published event projection.
         state, events, encoded_events = 'invalid', None, []
+    if state != 'invalid' and isinstance(value.get('messages'), list) and value.get('motorDiagnostics'):
+        project_motor_references(db, identity, value['messages'])
     db.execute('DELETE FROM kl_events WHERE log_id=?', (identity,))
     translated = 0
     signals = SignalAccumulator()
@@ -439,6 +541,33 @@ def project_events(db, identity, parser_version, summary):
     db.execute('INSERT OR REPLACE INTO kl_event_cache(log_id,summary_hash,parser_version,state,event_count,translated_count,signal_events_json) VALUES(?,?,?,?,?,?,?)',
                (identity, checksum, parser_version, state, len(events or []), translated,
                 json.dumps(signals.observations(), ensure_ascii=False, allow_nan=False)))
+
+
+def project_motor_references(db, identity, messages):
+    """A newly opened detail can supply evidence missing from an old summary.
+
+    Update only the matching occurrence, never the cross-drone definition,
+    classification keys, or the canonical summary and its archived revisions.
+    """
+    for sequence, message in enumerate(messages):
+        if not isinstance(message, dict) or not isinstance(message.get('motor'), dict):
+            continue
+        stamp = message.get('timestampSeconds')
+        if (type(stamp) not in (int, float) or not -1e20 < stamp < 1e20
+                or not all(isinstance(message.get(k), str) for k in ('id', 'level', 'text'))
+                or not matches_record(message['motor'], message['text'])):
+            continue
+        row = db.execute('''SELECT m.metadata_json FROM kl_messages m
+            JOIN kl_definitions d ON m.definition_id=d.id WHERE m.log_id=? AND m.sequence=?
+            AND m.message_id=? AND m.timestamp=? AND d.raw_text=? AND d.level=?''',
+            (identity, sequence, message['id'], float(stamp), message['text'], message['level'])).fetchone()
+        if not row:
+            continue
+        metadata = json.loads(row[0] or '{}')
+        if 'motor' not in metadata:
+            metadata['motor'] = message['motor']
+            db.execute('UPDATE kl_messages SET metadata_json=? WHERE log_id=? AND sequence=?',
+                       (json.dumps(metadata, allow_nan=False), identity, sequence))
 
 
 def string_list(value, field):
@@ -572,8 +701,8 @@ def setup_query(db, scope, annotations, masks, event_levels=()):
     db.commit()
 
 
-IDENTITY = """CASE WHEN l.gcs_status<>'rejected' AND l.gcs_uuid IS NOT NULL THEN 'gcs:'||l.gcs_uuid
-                   WHEN l.gcs_status<>'rejected' AND links.uuid_count=1 THEN 'gcs:'||links.uuid
+IDENTITY = """CASE WHEN l.gcs_status NOT IN ('rejected','collected') AND l.gcs_uuid IS NOT NULL THEN 'gcs:'||l.gcs_uuid
+                   WHEN l.gcs_status NOT IN ('rejected','collection-conflict') AND links.uuid_count=1 THEN 'gcs:'||links.uuid
                    ELSE 'ulog:'||l.drone_id END"""
 LOG_JOINS = """ LEFT JOIN links ON links.drone_id=l.drone_id
                 LEFT JOIN names ON names.drone_id=l.drone_id
@@ -596,6 +725,40 @@ CTE = """WITH links AS (
                 ORDER BY n.date DESC,n.id DESC LIMIT 1) AS drone_name
             FROM controllers c
          ) """
+
+
+def attach_annotation_link(log, key, status):
+    """Return a local link separately from the ULog and its recorded metadata."""
+    metadata = log.get('metadata', {})
+    if metadata.get('gcsUUID') or metadata.get('gcsIdentityStatus') == 'rejected':
+        return
+    if status == 'collection-conflict':
+        log['annotationGCSSource'] = 'conflict'
+        log['annotationWarning'] = 'Identité de collecte contradictoire. Le log conserve son identité ULog.'
+    elif key.startswith('gcs:'):
+        log['annotationGCSUUID'] = key[4:]
+        log['annotationGCSSource'] = 'collection' if status == 'collected' else 'controller'
+
+
+def attach_indexed_links(db, logs):
+    """Restore the same link on opening a detail or a legacy snapshot offline."""
+    if not logs or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kl_meta'").fetchone():
+        return
+    if not db.execute("SELECT 1 FROM kl_meta WHERE key='projectionVersion' AND value=?", (str(PROJECTION_VERSION),)).fetchone():
+        return
+    if db.execute('SELECT 1 FROM kl_dirty LIMIT 1').fetchone():
+        return
+    wanted = {log['id']: log for log in logs if not log.get('metadata', {}).get('gcsUUID')}
+    if not wanted:
+        return
+    where = ' WHERE l.id=?' if len(wanted) == 1 else ''
+    rows = db.execute(CTE + ' SELECT l.id,l.drone_id,l.gcs_status,' + IDENTITY +
+                      ' FROM kl_logs l LEFT JOIN links ON links.drone_id=l.drone_id' + where,
+                      tuple(wanted) if where else ())
+    for digest, controller, status, key in rows:
+        log = wanted.get(digest)
+        if log and log['droneID'] == controller:
+            attach_annotation_link(log, key, status)
 
 
 def selection_clause(expression, field, value_expression='value'):
@@ -1067,8 +1230,7 @@ def _query_logs(db, request, scope, masks, statement, params, message_active,
             value['annotationWarning'] = 'Plusieurs identités GCS sont observées pour ce contrôleur ULog. Les logs sans preuve directe restent séparés.'
         elif row['uuid_count'] == 1 and row['canonical_stock'] and row['legacy_stock'] and row['canonical_stock'] != row['legacy_stock']:
             value['annotationWarning'] = f"Numéros locaux en conflit : GCS {row['canonical_stock']}, ULog {row['legacy_stock']}. Le numéro GCS est affiché ; les deux annotations sont conservées jusqu’à modification."
-        if row["annotation_key"].startswith("gcs:") and value.get("metadata", {}).get("gcsUUID") is None:
-            value["annotationGCSUUID"] = row["annotation_key"][4:]
+        attach_annotation_link(value, row['annotation_key'], row['gcs_status'])
         source_paths = [item[0] for item in db.execute("SELECT path FROM sources WHERE log_id=? ORDER BY path", (row["id"],))]
         known_files = {item['path']: item for item in db.execute("SELECT * FROM files WHERE path IN (SELECT path FROM sources WHERE log_id=?)", (row["id"],))}
         analyzer.attach_source_availability(value, source_paths, known_files)
@@ -1093,6 +1255,50 @@ def _query_logs(db, request, scope, masks, statement, params, message_active,
     return values, total
 
 
+def _group_motors(db, rows, unfiltered):
+    """Collect only the selected occurrences of motor groups on this page.
+
+    A title or a shared definition can hide many different motor references.
+    A missing record must never inherit another occurrence's reference.
+    """
+    if not rows:
+        return {}
+    counts = {row['id']: row['messageCount'] for row in rows}
+    signals = {}
+    for group, key in db.execute('SELECT id,source_key FROM kl_groups WHERE id IN ('
+                                 + ','.join('?' for _ in counts) + ')', list(counts)):
+        # Source keys are family|level|normalized text, before manual edits.
+        text = key.split('|', 2)[-1]
+        if record := message_evidence(text):
+            signals[group] = (text, record)
+    if not signals:
+        return {}
+    summaries = {g: dict(references=set(), unresolved=counts[g], node=record.get('node'))
+                 for g, (_, record) in signals.items()}
+    # The filtered query has already materialized membership for both tables.
+    # Start with the indexed group IDs, never with a scan of all log messages.
+    source = 'kl_definitions d'
+    if not unfiltered:
+        source += ' CROSS JOIN kl_query_definitions q ON q.id=d.id'
+    source += ' CROSS JOIN kl_messages m INDEXED BY kl_messages_definition ON m.definition_id=d.id'
+    if not unfiltered:
+        source += ' JOIN kl_query_selected s ON s.id=m.log_id'
+    sql = """SELECT d.group_id,CASE WHEN
+             json_type(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END,'$.motor')='object'
+             THEN json_extract(m.metadata_json,'$.motor') END AS motor,COUNT(*)
+             FROM """ + source + ' WHERE d.group_id IN (' + ','.join('?' for _ in signals) + ') GROUP BY 1,2'
+    for group, encoded, count in db.execute(sql, list(signals)):
+        if not encoded:
+            continue
+        motor = json.loads(encoded)
+        if motor.get('reference') and matches_record(motor, signals[group][0]):
+            summaries[group]['references'].add(motor['reference'])
+            summaries[group]['unresolved'] -= count
+    for value in summaries.values():
+        value['references'] = sorted(value['references'])
+    return summaries
+
+
 def _query_groups(db, statement, params, unfiltered, limit, offset, result):
     totals = result["totals"]
     sql = statement + """SELECT group_id AS id,MIN(title) AS title,MIN(family) AS family,MIN(level) AS level,
@@ -1108,8 +1314,11 @@ def _query_groups(db, statement, params, unfiltered, limit, offset, result):
                     ORDER BY g.priority DESC,s.log_count DESC,s.group_id ASC LIMIT ? OFFSET ?""", (limit, offset)).fetchall()
     else:
         rows = db.execute(sql, params + [limit, offset]).fetchall()
+    motors = _group_motors(db, rows, unfiltered)
     def map_group(row):
         value = dict(row)
+        if row['id'] in motors:
+            value['motorSummary'] = motors[row['id']]
         key_clause = ' FROM (SELECT DISTINCT class_key FROM kl_definitions d WHERE group_id=? AND EXISTS(SELECT 1 FROM kl_messages m WHERE m.definition_id=d.id))'
         count, size = db.execute('SELECT COUNT(*),COALESCE(SUM(LENGTH(CAST(class_key AS BLOB))),0)' + key_clause, (row['id'],)).fetchone()
         value['classKeyCount'] = count
@@ -1321,6 +1530,7 @@ def message_record(row):
         value.update({key: metadata[key] for key in MESSAGE_METADATA_FIELDS if key in metadata})
     if row["source_family"] != row["family"]:
         value["sourceFamily"] = row["source_family"]
+    mark_unavailable(value)
     return value
 
 

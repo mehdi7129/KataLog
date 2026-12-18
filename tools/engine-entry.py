@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import json
+import platform
 from pathlib import PurePath
 import sys
 
@@ -43,6 +44,10 @@ def runtime_info():
 
 
 def main(argv=None):
+    if (sys.platform != "darwin" or platform.machine() != "arm64"
+            or platform.mac_ver()[0].split(".")[0] != "27"):
+        print("KataLogEngine requiert macOS 27.x sur Apple Silicon.", file=sys.stderr)
+        return 78
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["--katalog-runtime-info"]:
         try:

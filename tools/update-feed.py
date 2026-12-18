@@ -24,6 +24,10 @@ from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 import zipfile
 
+# Sparkle compares against the numeric major.minor.patch reported by macOS.
+# Its comparator sorts 28a0 before 28, and after every 27.x minor/patch.
+MINIMUM_SYSTEM = "27.0"
+MAXIMUM_SYSTEM = "28a0"
 SPARKLE_VERSION = "2.10.0"
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", SPARKLE)
@@ -50,13 +54,13 @@ def public_key(value):
 
 
 def architecture_name(value):
-    if value not in ("arm64", "x86_64"):
-        raise ValueError("Architecture KataLog inconnue : arm64 ou x86_64 attendue.")
+    if value != "arm64":
+        raise ValueError("Architecture KataLog incompatible : arm64 requise.")
     return value
 
 
 def require_feed_route(url, channel, architecture):
-    suffix = "/updates/" + channel + ("-intel" if architecture == "x86_64" else "") + "/appcast.xml"
+    suffix = "/updates/" + channel + "/appcast.xml"
     if not urlsplit(https_url(url)).path.endswith(suffix):
         raise ValueError("Le chemin du flux ne correspond pas au canal et à l’architecture de l’app.")
 
@@ -147,6 +151,8 @@ def archive_info(archive, architecture=None):
             not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(info.get("CFBundleShortVersionString", ""))) or
             not re.fullmatch(r"[0-9]+", str(info.get("CFBundleVersion", "")))):
         raise ValueError("Identifiant ou version de l’archive KataLog invalide.")
+    if info.get("LSMinimumSystemVersion") != MINIMUM_SYSTEM or manifest.get("minimumMacOS") != MINIMUM_SYSTEM:
+        raise ValueError("Minimum macOS incompatible dans l’archive.")
     expected_name = f"KataLog-{info['CFBundleShortVersionString']}-macOS-{architecture}.zip"
     if archive.name != expected_name:
         raise ValueError("Le nom de l’archive ne correspond pas à sa version et à son architecture.")
@@ -173,11 +179,9 @@ def feed_xml(info, archive_url, archive_size, notes, channel, signature=None, ar
     ET.SubElement(item, "title").text = "KataLog " + info["CFBundleShortVersionString"]
     ET.SubElement(item, "{" + SPARKLE + "}version").text = str(info["CFBundleVersion"])
     ET.SubElement(item, "{" + SPARKLE + "}shortVersionString").text = info["CFBundleShortVersionString"]
-    ET.SubElement(item, "{" + SPARKLE + "}minimumSystemVersion").text = "15.0.0"
-    # Sparkle 2.10 has an ARM requirement, but no x86_64 exclusion rule.
-    # Intel builds use a separate feed URL rather than an ignored selector.
-    if architecture == "arm64":
-        ET.SubElement(item, "{" + SPARKLE + "}hardwareRequirements").text = "arm64"
+    ET.SubElement(item, "{" + SPARKLE + "}minimumSystemVersion").text = MINIMUM_SYSTEM
+    ET.SubElement(item, "{" + SPARKLE + "}maximumSystemVersion").text = MAXIMUM_SYSTEM
+    ET.SubElement(item, "{" + SPARKLE + "}hardwareRequirements").text = architecture
     if channel == "staging":
         ET.SubElement(item, "{" + SPARKLE + "}channel").text = "staging"
     ET.SubElement(item, "pubDate").text = format_datetime(datetime.now(timezone.utc))
@@ -190,6 +194,18 @@ def feed_xml(info, archive_url, archive_size, notes, channel, signature=None, ar
         attributes["{" + SPARKLE + "}edSignature"] = signature
     ET.SubElement(item, "enclosure", attributes)
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
+
+
+def verify_platform(feed_path, build):
+    namespace = "{" + SPARKLE + "}"
+    items = [item for item in ET.parse(feed_path).findall("./channel/item")
+             if item.findtext(namespace + "version") == str(build)]
+    if len(items) != 1:
+        raise ValueError("Le flux doit contenir exactement une entrée pour ce build.")
+    for field, expected in (("minimumSystemVersion", MINIMUM_SYSTEM), ("maximumSystemVersion", MAXIMUM_SYSTEM),
+                            ("hardwareRequirements", "arm64")):
+        if [node.text for node in items[0].findall(namespace + field)] != [expected]:
+            raise ValueError("Critère de plateforme Sparkle incompatible : " + field)
 
 
 def prepare(archive, archive_url, output, notes, channel, *, draft=False, sign_update=None,
@@ -246,6 +262,7 @@ def prepare(archive, archive_url, output, notes, channel, *, draft=False, sign_u
         if not draft:
             tool([*signing, "-p", candidate])
             tool([*signing, "--verify", candidate])
+        verify_platform(candidate, info["CFBundleVersion"])
         os.replace(staged_archive, staged_destination)
         atomic_bytes(destination, candidate.read_bytes())
     digest = hashlib.sha256()
@@ -256,7 +273,7 @@ def prepare(archive, archive_url, output, notes, channel, *, draft=False, sign_u
                     sparkleVersion=SPARKLE_VERSION, version=info["CFBundleShortVersionString"],
                     build=str(info["CFBundleVersion"]), archiveName=archive.name, archiveSHA256=digest.hexdigest(),
                     archiveBytes=staged_destination.stat().st_size, archiveURL=archive_url,
-                    minimumSystemVersion="15.0.0", architecture=architecture, feedURL=info.get("SUFeedURL"), uploaded=False)
+                    minimumSystemVersion=MINIMUM_SYSTEM, maximumSystemVersion=MAXIMUM_SYSTEM, architecture=architecture, feedURL=info.get("SUFeedURL"), uploaded=False)
     atomic_bytes(output / "update-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode())
     return manifest
 
@@ -264,12 +281,15 @@ def prepare(archive, archive_url, output, notes, channel, *, draft=False, sign_u
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    verify = commands.add_parser("verify-platform")
+    verify.add_argument("--feed", type=Path, required=True)
+    verify.add_argument("--build", type=int, required=True)
     configure = commands.add_parser("configure")
     configure.add_argument("--app", type=Path, required=True)
     configure.add_argument("--channel", choices=("disabled", "stable", "staging"), default="disabled")
     configure.add_argument("--feed-url")
     configure.add_argument("--public-key")
-    configure.add_argument("--architecture", choices=("arm64", "x86_64"))
+    configure.add_argument("--architecture", choices=("arm64",))
     release = commands.add_parser("prepare")
     release.add_argument("--archive", type=Path, required=True)
     release.add_argument("--archive-url", required=True)
@@ -280,10 +300,13 @@ def main(argv=None):
     release.add_argument("--sign-update", type=Path)
     release.add_argument("--ed-key-file", type=Path)
     release.add_argument("--previous-build", type=int)
-    release.add_argument("--architecture", choices=("arm64", "x86_64"))
+    release.add_argument("--architecture", choices=("arm64",))
     args = parser.parse_args(argv)
     try:
-        if args.command == "configure":
+        if args.command == "verify-platform":
+            verify_platform(args.feed, args.build)
+            print("Plateforme Sparkle vérifiée.")
+        elif args.command == "configure":
             path = args.app / "Contents/Info.plist"
             info = configured_info(plistlib.loads(path.read_bytes()), args.channel, args.feed_url, args.public_key, args.architecture)
             manifest_path = args.app / "Contents/Helpers/KataLogEngine.app/Contents/Resources/runtime-manifest.json"
@@ -296,7 +319,7 @@ def main(argv=None):
                              draft=args.draft, sign_update=args.sign_update, private_key_file=args.ed_key_file,
                              previous_build=args.previous_build, architecture=args.architecture)
             print("Flux préparé localement : " + result["status"] + ". Rien n’a été publié.")
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, ET.ParseError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
         parser.exit(1, "Préparation refusée : " + (str(error) if isinstance(error, ValueError) else type(error).__name__) + "\n")
 
 

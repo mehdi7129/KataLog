@@ -6,7 +6,7 @@ les outils ci-dessous concernent le développement depuis les sources.
 
 ## Préparer le développement
 
-Prérequis : Mac Apple Silicon sous macOS 15 ou ultérieur, Xcode avec Swift 6,
+Prérequis : Mac Apple Silicon sous macOS 27.x, Xcode 27 avec Swift 6.4,
 Python 3.13 et Node.js pour les tests des rapports. XcodeGen sert uniquement à
 régénérer le projet Xcode à partir de `project.yml`.
 

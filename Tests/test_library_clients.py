@@ -214,10 +214,10 @@ class ClientTests(unittest.TestCase):
 
     def test_directory_import_failure_keeps_client_context(self):
         folder = self.root / 'directory-errors'; folder.mkdir()
-        def walk(root, onerror, followlinks):
+        def walk(root, onerror):
             onerror(PermissionError(13, 'fixture directory unavailable', str(folder / 'inaccessible')))
-            yield str(root), [], []
-        with patch.object(analyzer.os, 'walk', side_effect=walk):
+            yield root, []
+        with patch.object(analyzer, 'import_directories', side_effect=walk):
             analyzer.scan(folder, self.database, client_id=self.a)
             analyzer.scan(folder, self.database, client_id=self.b)
         page = self.query(scope={'clientID': self.a})

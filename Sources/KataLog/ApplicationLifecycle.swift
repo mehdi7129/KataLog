@@ -5,7 +5,7 @@ import KataLogCore
 final class KataLogApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var library: LibraryStore?
     weak var gcs: GCSStore?
-    private var terminating = false
+    private(set) var terminating = false
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminating { return .terminateLater }
         let hasWork = library?.hasActiveWork == true || gcs?.isBusy == true

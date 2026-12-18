@@ -30,6 +30,7 @@ from pyulog import ULog
 # Works both as a bundled CLI and when loaded by file path in test tools.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flight_data import enrich
+from motor_references import mark_unavailable, needs_enrichment, observe_parameter
 # Public compatibility names remain available to storage, reports and callers.
 from analysis_revisions import (ANALYSIS_REVISION_VERSION, MAX_ANALYSIS_BYTES,
                                 MAX_REVISION_STORAGE_BYTES, RevisionBudgetError,
@@ -38,10 +39,14 @@ from analysis_revisions import (ANALYSIS_REVISION_VERSION, MAX_ANALYSIS_BYTES,
 from output_paths import validate_outputs
 from local_files import (CLOUD_SOURCE_DETAIL, CloudSourceUnavailableError,
                          require_local_source, digest_file, stat_signature, open_ulog, verify_ulog,
+                         ImportBudget, ImportLimitError, import_directories,
                          atomic_json as _atomic_json)
 
 MAX_IMPORT_FILE_BYTES = 1024 ** 3
 MAX_IMPORT_BATCH_BYTES = 32 * 1024 ** 3
+MAX_IMPORT_READ_BYTES = 32 * 1024 ** 3
+MAX_IMPORT_ENTRIES = 200_000
+MAX_IMPORT_SECONDS = 3600
 
 SCHEMA_VERSION = 1
 PARSER_VERSION = "1.4.1"
@@ -262,7 +267,9 @@ def card_context(path, root):
 
 
 def path_date(path):
-    match = re.search(r"(\d{4}-\d{2}-\d{2})[/\\](\d{2})_(\d{2})_(\d{2})(?:[^/\\]*)\.ulg$", str(path), re.I)
+    match = re.search(r"__(\d{4}-\d{2}-\d{2})__(\d{2})_(\d{2})_(\d{2})(?:__[a-f0-9]{12})?\.ulg$", Path(path).name, re.I)
+    if not match:
+        match = re.search(r"(\d{4}-\d{2}-\d{2})[/\\](\d{2})_(\d{2})_(\d{2})(?:[^/\\]*)\.ulg$", str(path), re.I)
     if match:
         try:
             # Filename dates do not supply a timezone. Do not invent UTC.
@@ -288,7 +295,7 @@ def base_log(path, root, digest, size):
     }
 
 
-def preflight(path, admitted=None):
+def preflight(path, admitted=None, motor_parameters=None):
     """Validate ULog record framing, including potentially truncated final data.
 
     pyulog can accept a truncated last record without setting file_corruption.
@@ -335,7 +342,10 @@ def preflight(path, admitted=None):
                 if not 65 <= kind <= 90:
                     issues.append(f"Type de message ULog invalide à l'octet {offset}.")
                     break
-                stream.seek(count, os.SEEK_CUR)
+                if kind == ULog.MSG_TYPE_PARAMETER and motor_parameters is not None and count <= 48:
+                    observe_parameter(motor_parameters, stream.read(count))
+                else:
+                    stream.seek(count, os.SEEK_CUR)
                 records += 1
         if records == 0:
             raise ValueError("ULog sans message exploitable.")
@@ -617,7 +627,8 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
     if log['id'] != digest or log['sizeBytes'] != size:
         raise ValueError('Le contexte d’origine ne correspond pas au fichier analysé.')
     try:
-        log["issues"].extend(preflight(path, admitted))
+        motor_parameters = {}
+        log["issues"].extend(preflight(path, admitted, motor_parameters))
         diagnostics = io.StringIO()
         with contextlib.redirect_stdout(diagnostics):
             # Do not filter topics: filtered pyulog.last_timestamp can shorten
@@ -707,8 +718,11 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
                 candidate = Path(event_dictionary_directory) / (expected + '.json.xz')
                 if candidate.is_file() and not candidate.is_symlink():
                     dictionary_path = candidate
-        enrich(log, ulog, detailed=detailed, dictionary_path=dictionary_path, track_sink=track_sink)
+        enrich(log, ulog, detailed=detailed, dictionary_path=dictionary_path, track_sink=track_sink,
+               motor_parameters=motor_parameters)
         log["status"] = "partial" if log["issues"] else "ok"
+    except ImportLimitError:
+        raise
     except Exception as error:
         log["status"] = "error"
         log["issues"].append(f"{type(error).__name__}: {error}")
@@ -721,6 +735,11 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
         log["flightObservedSeconds"] = None
         log["coverage"].append("Fichier non analysable; aucune absence d'alerte ne peut en être déduite.")
     return log
+
+
+def reusable_summary(encoded):
+    summary = json.loads(encoded)
+    return summary.get('status') != 'error' and not needs_enrichment(summary)
 
 
 def remember_log(db, log):
@@ -747,6 +766,8 @@ def snapshot(db, stats=None):
         stats = json.loads(stored[0]) if stored else dict.fromkeys(("discovered", "imported", "unchanged", "duplicates", "failed"), 0)
     records = [(row[0], json.loads(row[1])) for row in db.execute('SELECT parser_version,summary FROM logs')]
     logs = [value for _, value in records]
+    from library_repository import attach_indexed_links
+    attach_indexed_links(db, logs)
     parsers = {value['id']: parser for parser, value in records}
     sources = {}
     for row in db.execute("SELECT log_id,path FROM sources ORDER BY path"):
@@ -788,11 +809,18 @@ def snapshot(db, stats=None):
 
 
 def scan(folder, database, output=None, progress=None, skip_snapshot=False, archive_destination=None, client_id=None, additional_outputs=(), expected_log_id=None):
+    budget = ImportBudget(MAX_IMPORT_READ_BYTES, MAX_IMPORT_ENTRIES, MAX_IMPORT_SECONDS)
+    with budget.activate():
+        return _scan_selected(folder, database, output, progress, skip_snapshot, archive_destination, client_id,
+                              additional_outputs, expected_log_id, budget)
+
+
+def _scan_selected(folder, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, expected_log_id, budget):
     selected = Path(folder).expanduser().absolute()
     if selected.is_symlink():
         raise ValueError('La source sélectionnée est un lien symbolique.')
     selected = selected.parent.resolve() / selected.name
-    options = (database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs)
+    options = (database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, budget)
     if expected_log_id is None:
         return _scan(selected, *options)
     if not re.fullmatch(r'[a-f0-9]{64}', expected_log_id) or selected.suffix.lower() != '.ulg':
@@ -805,7 +833,7 @@ def scan(folder, database, output=None, progress=None, skip_snapshot=False, arch
         return _scan(selected, *options, verified=(expected_log_id, stream, metadata))
 
 
-def _scan(root, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, verified=None):
+def _scan(root, database, output, progress, skip_snapshot, archive_destination, client_id, additional_outputs, budget, verified=None):
     exact_file = root if verified is not None or (not root.is_dir() and root.suffix.lower() == '.ulg') else None
     if not root.is_dir() and exact_file is None:
         raise ValueError(f"Dossier introuvable : {root}")
@@ -814,12 +842,9 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
     discovered = [exact_file] if exact_file else []
     walk_errors = []
     walked = []
-    for current, dirs, files in (() if exact_file else os.walk(root, onerror=walk_errors.append, followlinks=False)):
-        walked.append(str(Path(current).absolute()))
-        dirs.sort()
-        for filename in sorted(files):
-            if Path(filename).suffix.lower() == ".ulg":
-                discovered.append(Path(current) / filename)
+    for current, files in (() if exact_file else import_directories(root, walk_errors.append)):
+        walked.append(str(current))
+        discovered.extend(current / name for name in files)
     validate_outputs((output, progress, *additional_outputs), database=database, inputs=[__file__, *discovered])
     stats = dict.fromkeys(("discovered", "imported", "unchanged", "duplicates", "failed"), 0)
     stats["discovered"] = len(discovered)
@@ -828,7 +853,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         archive_result = {'destination': str(Path(archive_destination).expanduser().resolve()), 'completed': 0, 'reused': 0, 'failed': 0, 'skipped': 0, 'errors': [], 'errorsTruncated': False}
         stats.update(archiveRequested=len(discovered), archiveCompleted=0, archiveReused=0, archiveFailed=0, archiveSkipped=0)
 
-    def archive_import(identity, completed, path, signature, origin_context):
+    def archive_import(identity, completed, path, signature, origin_context, admitted):
         if archive_result is None:
             return path
         if progress:
@@ -836,9 +861,11 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                                   'archiveCompleted': archive_result['completed'], 'archiveFailed': archive_result['failed']})
         import library_archives
         try:
-            result = library_archives.archive_copy_prepared(Path(database).resolve().parent, archive_result['destination'], path, identity, signature, origin_context)
+            result = library_archives.archive_copy_prepared(Path(database).resolve().parent, archive_result['destination'], path, identity, signature, origin_context, admitted=admitted)
             archive_result['completed'] += 1
             archive_result['reused'] += int(result['reused'])
+        except ImportLimitError:
+            raise
         except (OSError, ValueError) as error:
             archive_result['failed'] += 1
             if len(archive_result['errors']) < 100:
@@ -849,6 +876,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         finally:
             stats.update(archiveCompleted=archive_result['completed'], archiveReused=archive_result['reused'], archiveFailed=archive_result['failed'], archiveSkipped=archive_result['skipped'])
         return Path(result['path'])
+    budget.check_time()
     db = open_database(database)
     remaining_bytes = MAX_IMPORT_BATCH_BYTES
     try:
@@ -881,6 +909,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
         if progress:
             atomic_json(progress, {"completed": 0, "total": len(discovered), "current": ""})
         for index, path in enumerate(discovered):
+            budget.check_time()
             absolute = str(path.absolute())
             signature = None
             category = None
@@ -899,9 +928,9 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                     db.execute('DELETE FROM source_folder_retirements WHERE path=?', (str(root),))
                 signature = stat_signature(before)
                 cached = db.execute("SELECT files.*,logs.parser_version,logs.summary AS cached_summary FROM files JOIN logs ON logs.id=files.log_id WHERE path=?", (absolute,)).fetchone()
-                if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and json.loads(cached["cached_summary"]).get("status") != "error":
+                if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and reusable_summary(cached["cached_summary"]):
                     origin_context = analysis_origin(path, root, cached['log_id'], before.st_size, json.loads(cached['cached_summary']))
-                    managed = archive_import(cached['log_id'], index, path, signature, origin_context)
+                    managed = archive_import(cached['log_id'], index, path, signature, origin_context, (stream, before))
                     # Card name metadata can appear after the first import.
                     _, name = card_context(path, root)
                     if name:
@@ -917,6 +946,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                     db.execute('INSERT OR REPLACE INTO source_observations VALUES(?,?,?,?)', (cached['log_id'], absolute, observation['state'], observation['checkedAt']))
                     if archive_result is None:
                         verify_ulog(root, path, stream.stream, before)
+                    budget.check_time()
                     db.commit()
                     stats["unchanged"] += 1
                     continue
@@ -924,12 +954,12 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 verify_ulog(root, path, stream.stream, before)
                 existing = db.execute("SELECT parser_version,summary FROM logs WHERE id=?", (digest,)).fetchone()
                 origin_context = analysis_origin(path, root, digest, before.st_size, json.loads(existing['summary']) if existing else None)
-                managed = archive_import(digest, index, path, signature, origin_context)
+                managed = archive_import(digest, index, path, signature, origin_context, (stream, before))
                 analysis_stream, analysis_metadata = (stream, before) if archive_result is None else opened.enter_context(open_ulog(managed.parent, managed, MAX_IMPORT_FILE_BYTES))
                 if archive_result is not None and digest_file(managed, admitted=analysis_stream) != digest:
                     raise ArchiveImportError("La copie d’archive a changé avant son analyse.")
                 full_tracks = []
-                if existing and existing["parser_version"] == PARSER_VERSION and json.loads(existing["summary"]).get("status") != "error":
+                if existing and existing["parser_version"] == PARSER_VERSION and reusable_summary(existing["summary"]):
                     saved = json.loads(existing["summary"])
                     _, name = card_context(path, root)
                     if name and saved["droneName"] == "Drone non identifié":
@@ -965,9 +995,10 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 unreadable_id = "unreadable:" + hashlib.sha256(absolute.encode()).hexdigest()
                 db.execute("DELETE FROM logs WHERE id=?", (unreadable_id,))
                 db.execute("DELETE FROM sources WHERE log_id=?", (unreadable_id,))
+                budget.check_time()
                 db.commit()
                 stats[category] += 1
-            except RevisionBudgetError:
+            except (RevisionBudgetError, ImportLimitError):
                 db.rollback()
                 raise
             except ArchiveImportError:
@@ -1010,9 +1041,10 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                     atomic_json(progress, state)
         db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('lastImportStats',?)", (json.dumps(stats),))
         db.commit()
-        if skip_snapshot:
+        if skip_snapshot or verified is not None:
             import library_repository
-            library_repository.initialize(db)
+            library_repository.initialize(db, collected_log_id=verified[0] if verified else None)
+        if skip_snapshot:
             revision = int(db.execute("SELECT value FROM kl_meta WHERE key='revision'").fetchone()[0])
             result = {"schemaVersion": SCHEMA_VERSION, "generatedAt": utc_now(),
                       "sourceFolders": [row[0] for row in db.execute("SELECT path FROM folders ORDER BY path")],
@@ -1029,6 +1061,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
 
 
 def detail(log_id, database, output=None, read_only=False, revision=None):
+    import library_repository
     validate_outputs((output,), database=database, inputs=(__file__,))
     if not re.fullmatch(r"[a-f0-9]{64}", log_id):
         raise ValueError("Identifiant de contenu ULog invalide.")
@@ -1054,10 +1087,13 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
             result['metadata']['analysisRevisionSHA'] = row['analysis_sha256']
             result['metadata']['detailCacheStatus'] = 'historical'
             result['metadata']['detailParserVersion'] = row['parser_version']
+            for message in result.get('messages', []):
+                mark_unavailable(message)
             known_files = {row['path']: row for row in db.execute("SELECT * FROM files WHERE path IN (SELECT path FROM sources WHERE log_id=?)", (log_id,))}
             attach_source_availability(result, sources, known_files)
             from library_clients import attach
             attach(db, result)
+            library_repository.attach_indexed_links(db, [result])
             if output:
                 atomic_json(output, result)
             return result
@@ -1082,7 +1118,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
                               and available_dictionary.is_file() and not available_dictionary.is_symlink()
                               and (previous.get('eventDictionary', {}).get('status') != 'ready'
                                    or previous.get('eventDictionary', {}).get('sha256') != expected_dictionary)) if previous else False
-        if previous is not None and cached["parser_version"] == PARSER_VERSION and not dictionary_changed:
+        if (previous is not None and cached["parser_version"] == PARSER_VERSION
+                and not dictionary_changed and not needs_enrichment(previous, detailed=True)):
             result = previous
             cache_status = 'previous' if retained_revision else 'current'
             if retained_revision:
@@ -1116,6 +1153,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
                     raise ValueError("Source ULog absente ou modifiée : les résumés restent conservés. Réimportez une copie originale pour ouvrir ses détails.")
                 result = previous
                 cache_status = "previous"
+                for message in result.get('messages', []):
+                    mark_unavailable(message)
                 reason = "recalcul impossible" if errors else "source absente ou modifiée"
                 if dictionary_changed:
                     reason += ' ; dictionnaire exact disponible mais traduction non recalculée'
@@ -1155,10 +1194,13 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
                 db.commit()
             checksum = hashlib.sha256(persisted[1].encode()).hexdigest()
             revision_row = db.execute("SELECT id,log_id,kind,parser_version,analysis_sha256,created_at,size_bytes FROM analysis_revisions WHERE log_id=? AND kind='detail' AND parser_version=? AND analysis_sha256=?", (log_id, persisted[0], checksum)).fetchone()
-        if revision_row:
-            result['analysisRevision'] = revision_metadata(db, revision_row)
-        elif retained_revision:
-            result['analysisRevision'] = revision_metadata(db, retained_revision)
+        # A read-only recalculation is transient. It must not claim the hash
+        # of the older, still persisted detail it just supplemented.
+        if not read_only or result is previous:
+            if revision_row:
+                result['analysisRevision'] = revision_metadata(db, revision_row)
+            elif retained_revision:
+                result['analysisRevision'] = revision_metadata(db, retained_revision)
         known_files = {row['path']: row for row in db.execute("SELECT * FROM files WHERE path IN (SELECT path FROM sources WHERE log_id=?)", (log_id,))}
         attach_source_availability(result, sources, known_files)
         from library_clients import attach
@@ -1169,8 +1211,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
             db.commit()
             # Detail writes enqueue event projections. Publish the derived
             # revision before handing back control to read-only fleet queries.
-            import library_repository
-            library_repository.initialize(db)
+            library_repository.initialize(db, collected_log_id=log_id)
+        library_repository.attach_indexed_links(db, [result])
         if output:
             atomic_json(output, result)
         return result

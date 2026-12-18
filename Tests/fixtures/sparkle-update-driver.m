@@ -59,6 +59,18 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
         TestRoot = [bundle objectForInfoDictionaryKey:@"KataLogUpdateTestRoot"];
+        if (argc == 4 && strcmp(argv[1], "--verify-platform-range") == 0) {
+            NSString *minimum = [NSString stringWithUTF8String:argv[2]];
+            NSString *maximum = [NSString stringWithUTF8String:argv[3]];
+            SUStandardVersionComparator *comparator = SUStandardVersionComparator.defaultComparator;
+            for (NSString *system in @[@"15.7", @"26.9.9", @"27", @"27.0", @"27.2.1",
+                                       @"27.999999.999999", @"28", @"28.0", @"28.1", @"29.0"]) {
+                BOOL eligible = [comparator compareVersion:minimum toVersion:system] != NSOrderedDescending &&
+                                [comparator compareVersion:maximum toVersion:system] != NSOrderedAscending;
+                if (eligible != [system hasPrefix:@"27"]) return 8;
+            }
+            return 0;
+        }
         if (!TestRoot || ![TestRoot.lastPathComponent hasPrefix:@"katalog-update-install-"]) return 4;
         NSString *version = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
         Record(@"startup", @{@"version": version, @"app": bundle.bundlePath});

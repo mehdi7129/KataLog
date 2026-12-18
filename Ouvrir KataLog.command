@@ -4,6 +4,10 @@ set -euo pipefail
 # User-opened launcher: extracts the signed local build away from Desktop's
 # file provider, then asks macOS LaunchServices to open the app normally.
 project_dir="$(cd "$(dirname "$0")" && pwd)"
+if [[ "$(/usr/bin/uname -m)" != arm64 || "$(/usr/bin/sw_vers -productVersion | cut -d. -f1)" != 27 ]]; then
+    printf 'KataLog requiert macOS 27.x sur Apple Silicon.\n' >&2
+    exit 1
+fi
 archive="$project_dir/dist/KataLog.zip"
 
 fail() {

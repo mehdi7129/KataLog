@@ -10,11 +10,16 @@ if [[ "${KATALOG_BUILD_LOCK_SCRIPT:-}" != "$project_dir/tools/build-engine.sh" ]
     exec python3 "$project_dir/tools/build-lock.py" "$project_dir/tools/build-engine.sh" "$@"
 fi
 target_arch="${KATALOG_ARCH:-$(/usr/bin/uname -m)}"
-case "$target_arch" in arm64|x86_64) ;; *) printf 'KATALOG_ARCH doit valoir arm64 ou x86_64.\n' >&2; exit 1 ;; esac
+case "$target_arch" in arm64) ;; *) printf 'KATALOG_ARCH doit valoir arm64.\n' >&2; exit 1 ;; esac
 if [[ "$(/usr/bin/uname -s)" != Darwin || "$(/usr/bin/uname -m)" != "$target_arch" || "$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true)" == 1 ]]; then
     printf 'Le moteur doit être construit sur un Mac natif %s, sans Rosetta.\n' "$target_arch" >&2
     exit 1
 fi
+if [[ "$(/usr/bin/sw_vers -productVersion | cut -d. -f1)" != 27 ]]; then
+    printf 'KataLog requiert macOS 27.x.\n' >&2
+    exit 1
+fi
+export MACOSX_DEPLOYMENT_TARGET=27.0
 export KATALOG_ARCH="$target_arch"
 build_dir="${KATALOG_ENGINE_BUILD_DIR:-/private/tmp/katalog-engine-build-$target_arch}"
 case "$build_dir" in
@@ -40,12 +45,6 @@ python_url='https://github.com/astral-sh/python-build-standalone/releases/downlo
 python_sha='d66c67f16148c7454b1509c32747175f7669c8b8e105b97b92a0000d66af6e6e'
 licenses_url='https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.13.15%2B20260929-aarch64-apple-darwin-pgo%2Blto-full.tar.zst'
 licenses_sha='f6d0b397d62a6041ef67ca5180fe989fc0acbd3058ffc31c8ab4b43cae1ba430'
-if [[ "$target_arch" == x86_64 ]]; then
-    python_url='https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.13.15%2B20260929-x86_64-apple-darwin-install_only_stripped.tar.gz'
-    python_sha='73b503a2d3f47f0601265d7936744b77dc4ee75d2a3e88a470594a014dcf6822'
-    licenses_url='https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.13.15%2B20260929-x86_64-apple-darwin-pgo%2Blto-full.tar.zst'
-    licenses_sha='702e3de8127ec80c873581afc870b3e4ad63d2eb78bab667c9ab4d5bce5a2390'
-fi
 
 fetch_verified() {
     local url="$1" expected="$2" target="$3" actual=''
@@ -149,7 +148,7 @@ manifest = {
     'parserVersion': parser_version,
     'python': '.'.join(map(str, sys.version_info[:3])),
     'architecture': platform.machine(),
-    'minimumMacOS': '15.0',
+    'minimumMacOS': '27.0',
     'packages': packages,
     'excludedRuntimePackages': ['fastcrc'],
     'pythonDistribution': {'url': sys.argv[2], 'sha256': sys.argv[3]},
@@ -238,8 +237,8 @@ for path in sorted(root.rglob('*')):
                 minimum = re.search(r'^\s+version (\d+)\.(\d+)', block, re.MULTILINE)
             else:
                 continue
-            if minimum is None or tuple(map(int, minimum.groups())) > (15, 0):
-                raise RuntimeError('Embedded binary requires macOS newer than 15.0.')
+            if minimum is None or tuple(map(int, minimum.groups())) > (27, 0):
+                raise RuntimeError('Embedded binary requires macOS newer than 27.0.')
     if path.name == 'base_library.zip':
         with zipfile.ZipFile(path) as archive:
             for name in archive.namelist():

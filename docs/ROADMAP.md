@@ -1,6 +1,8 @@
 # KataLog — roadmap
 
-État au **9 octobre 2026**. Référence livrée : **0.8.3 (build 22)**,
+La cible actuelle est macOS 27.x sur Apple Silicon. Les conditions de sortie figurent dans [RELEASING.md](RELEASING.md).
+
+État historique au **9 octobre 2026**. Référence livrée : **0.8.3 (build 22)**,
 [release stable publique](https://github.com/mehdi7129/KataLog/releases/tag/v0.8.3).
 Les pistes ci-dessous ne constituent ni un calendrier ni une promesse de version.
 

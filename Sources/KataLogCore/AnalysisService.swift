@@ -36,9 +36,15 @@ public enum AnalysisService {
                      clientID: String? = nil,
                      additionalOutputs: [URL] = [],
                      expectedLogID: String? = nil,
+                     timeout: Duration = .seconds(3600),
                      runtimeConfiguration: EngineRuntimeResolver.Configuration) async throws -> FleetSnapshot {
         guard archiveDestination?.isFileURL ?? true else { throw AnalysisError.engine("Choisissez un dossier local pour les archives.") }
         let control = ProcessLifetime()
+        let watchdog = Task {
+            try await Task.sleep(for: timeout)
+            control.expireImport()
+        }
+        defer { watchdog.cancel() }
         return try await withTaskCancellationHandler {
             try await Task.detached(priority: .userInitiated) {
                 defer { control.cleanup() }

@@ -19,6 +19,11 @@ Chaque demande conserve l’identité du contrôleur, le log, sa taille et sa da
 le dossier et le client au moment de l’ajout. Un autre contrôleur sur le même port
 ou avec le même system ID MAVLink ne peut pas satisfaire cette demande.
 
+La [règle de nommage des copies](GCS-COLLECTION.md#nom-et-date-des-copies)
+s’applique aussi en USB lorsque le log permet de retrouver l’alias du drone.
+KataLog privilégie l’heure GPS puis l’heure UTC valide de l’inventaire MAVLink.
+Sans alias, le nom technique USB est conservé.
+
 ## Plusieurs appareils
 
 Avec un seul câble, **Pause après ce fichier** laisse finir la copie active.
@@ -37,6 +42,8 @@ peuvent être réutilisées. Si leur analyse était demandée, le checkpoint
 conserve le SHA attendu et le client. **Reprendre l’analyse** vérifie de nouveau
 la copie, même sans périphérique connecté. En copie seule, aucune analyse ne
 s’ajoute à la file. Les originaux restent sur la carte SD.
+
+Une ancienne demande de copie seule peut être analysée explicitement avec **Analyser cette copie**. Si le fichier a disparu, l’analyse déjà enregistrée reste consultable. Pour terminer une analyse en attente, réassociez un fichier conforme au SHA d’origine ou relisez l’inventaire du contrôleur d’origine et sélectionnez le même log. La réparation conserve l’ID de la demande et l’attribution au client de la collecte. Une réassociation est journalisée avant copie pour pouvoir reprendre après interruption.
 
 ## Vérifications et limites
 

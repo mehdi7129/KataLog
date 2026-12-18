@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ "$(uname -s)" != Darwin ]]; then
-  echo "KataLog requires macOS 15+ and the Xcode / Swift 6 toolchain." >&2
+  echo "KataLog requires macOS 27.x arm64 and the Xcode / Swift 6 toolchain." >&2
   exit 1
 fi
 macos_version="$(sw_vers -productVersion)"
-if [[ "${macos_version%%.*}" -lt 15 ]]; then
-  echo "KataLog requires macOS 15+ (found $macos_version)." >&2
+if [[ "${macos_version%%.*}" != 27 || "$(uname -m)" != arm64 || "$(/usr/sbin/sysctl -in sysctl.proc_translated)" == 1 ]]; then
+  echo "KataLog requires macOS 27.x arm64 (found $macos_version)." >&2
   exit 1
 fi
 if ! command -v swift >/dev/null 2>&1; then

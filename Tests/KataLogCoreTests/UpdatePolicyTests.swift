@@ -2,6 +2,13 @@ import XCTest
 @testable import KataLogCore
 
 final class UpdatePolicyTests: XCTestCase {
+    func testLaunchPlatformRequiresExactlyMacOS27OnNativeAppleSilicon() {
+        for major in [15, 26, 27, 28] {
+            XCTAssertEqual(SupportedPlatform.supports(majorVersion: major, nativeARM64: true), major == 27)
+            XCTAssertFalse(SupportedPlatform.supports(majorVersion: major, nativeARM64: false))
+        }
+    }
+
     private var valid: [String: Any] {
         ["KatalogUpdatesEnabled": true, "KatalogSparkleVersion": "2.10.0", "KatalogUpdateChannel": "staging",
          "SUFeedURL": "https://updates.example.org/staging/appcast.xml", "SUPublicEDKey": Data(repeating: 7, count: 32).base64EncodedString(),

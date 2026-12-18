@@ -1,6 +1,6 @@
-# Contrat d’import et de lecture — KataLog 0.8.1
+# Contrat d’import et de lecture
 
-Référence actuelle : app **0.8.1**, parseur **1.4.0**, enveloppe JSON
+Génération **0.10.0**, parseur **1.4.1**, enveloppe JSON
 **`schemaVersion: 1`**, projection SQLite **8**. Les propriétés optionnelles
 permettent de conserver les anciens résumés ; une version de parseur ne se
 confond pas avec une version d’app ou de base.
@@ -12,6 +12,8 @@ sources ou de **copier vers des archives** avant analyse. Une copie non vérifi�
 n’est pas analysée ; l’original et les analyses précédentes sont préservés.
 La collecte GCS analyse les fichiers de sa destination sans créer une seconde
 archive automatique. Voir [le contrat de collecte](GCS-COLLECTION.md).
+
+Un fichier est plafonné à 1 Gio. Le lot est limité à 32 Gio logiques, 32 Gio de lectures cumulées des flux ULog, 200 000 entrées et une heure. Les lectures du parseur, des vérifications et des copies gérées partagent le budget. Si une limite est atteinte, l’utilisateur peut sélectionner un sous-dossier et reprendre.
 
 SQLite est l’autorité de lecture. Chaque log validé est conservé après annulation
 d’un lot ; `library.json` est un export/cache, pas une seconde base à synchroniser.
@@ -42,6 +44,42 @@ fournir des mesures utiles ; un champ absent reste inconnu. La durée enregistr�
 inclut le temps au sol et ne remplace pas le temps de vol mesuré. Les dates GPS
 sont en UTC ; aucun fuseau horaire n’est inventé pour une date issue d’un chemin.
 Une alerte enregistrée ne constitue pas une panne matérielle confirmée.
+
+### Références des moteurs Aqua
+
+Le champ facultatif `messages[].motor` appartient à l’occurrence dans le fichier,
+jamais au groupe de messages, à l’alias ou au contrôleur. La détection utilise
+les messages Torqeedo avec un nœud explicite et les demandes de redémarrage
+ActuatorEffectiveness avec un couple index / adresse. Un signal prévol générique
+sans index reste sans attribution, même près d’un défaut horodaté.
+
+1. Croiser les adresses des entrées actives `esc_status.esc[i].esc_address`,
+   les couples `torqeedo_error.motor_id` et `uavcan_node_id`, et les demandes
+   de redémarrage de ce log. Contrôler aussi `actuator_function` et `UAVCAN_EC_FUNC`
+   (paramètre numéroté à partir de 1) lorsqu’ils sont disponibles.
+2. Exiger un lien unique dans les deux sens pour attribuer un message CAN.
+   Lire `UAVCAN0_M_ID` à `UAVCAN3_M_ID` à l’index attesté. La convention utilisée
+   est le code ASCII d’une majuscule multiplié par 100, plus un numéro de 01 à 99.
+   Ainsi, `6902` donne `E02` et `7002` donne `F02`, même si le nœud est identique.
+3. En cas de lien contradictoire, d’identifiant absent, nul, invalide, partagé
+   ou modifié, conserver les champs connus et un motif, sans référence déduite.
+   Un alias, l’ordre de réception et la proximité temporelle ne servent jamais
+   à compléter les données.
+
+Le détail facultatif `motorDiagnostics` liste les références par index et les
+relevés non nuls de `torqeedo_error` par moteur et code, avec nombre, premier et
+dernier temps relatifs. La synthèse privilégie ces relevés sur le texte pour
+éviter de compter deux fois la même observation. Les demandes de redémarrage
+sont comptées séparément. Les clés, sévérités, classifications et décomptes
+des messages d’origine restent inchangés.
+
+Ces champs sont compatibles avec la projection 8. À l’ouverture d’un ancien
+détail concerné, le moteur vérifie la source par empreinte avant de le compléter.
+Le résumé canonique et les révisions archivées restent intacts. La liste des
+alertes peut reprendre l’information si l’occurrence d’origine correspond
+exactement. Pour chaque groupe, la liste ne cumule que les références de la
+sélection active et comptabilise séparément les messages sans référence.
+Les rapports sans identité retirent les références moteur.
 
 ## Requêtes et carte
 
