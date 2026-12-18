@@ -37,12 +37,23 @@ jobs:
       - name: Runtime dependencies
         run: |
           python3 -m pip install --only-binary=:all: --require-hashes -r requirements-runtime.txt
+      # Use the engine's verified CPython build, including its own SQLite.
+      # The bootstrap Python is still used for the native runner and Swift tests.
+      - name: Prepare the Python runtime used by the packaged engine
+        shell: bash
+        run: |
+          engine_root="$(mktemp -d /private/tmp/katalog-capacity.XXXXXX)"
+          KATALOG_ENGINE_BUILD_DIR="$engine_root" bash tools/build-engine.sh
+          cp "$engine_root/dist/KataLogEngine.app/Contents/Resources/runtime-manifest.json" reports/capacity/engine-runtime.json
+          echo "KATALOG_CAPACITY_PYTHON=$engine_root/venv/bin/python" >> "$GITHUB_ENV"
       - name: Conditions and fixture
-        run: python3 tools/write-ci-context.py --output reports/capacity/context.json --fixture "$SYNTHETIC_LOG_COUNT logs; 100 messages/log; 500 drones; 5 repeats; synthetic only"
+        shell: bash
+        run: |
+          "$KATALOG_CAPACITY_PYTHON" tools/write-ci-context.py --output reports/capacity/context.json --fixture "$SYNTHETIC_LOG_COUNT logs; 100 messages/log; 500 drones; 5 repeats; synthetic only"
       - name: Query identity, memory and existing latency budgets
         shell: bash
         run: |
-          python3 Tests/benchmark_library_repository.py --logs "$SYNTHETIC_LOG_COUNT" --messages 100 --drones 500 --repeats 5 --output reports/capacity/library.json 2>&1 | tee reports/capacity/library.log
+          "$KATALOG_CAPACITY_PYTHON" Tests/benchmark_library_repository.py --logs "$SYNTHETIC_LOG_COUNT" --messages 100 --drones 500 --repeats 5 --output reports/capacity/library.json 2>&1 | tee reports/capacity/library.log
       - name: GCS preparation and pipeline, native rendering
         if: ${{ !cancelled() }}
         run: |

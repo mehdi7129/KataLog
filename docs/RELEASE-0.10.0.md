@@ -132,6 +132,27 @@ données sur neuf réponses, deuxième page des messages comprise. Seules les
 heures de génération et de vérification de disponibilité des sources diffèrent.
 Ce contrôle de contenu est distinct de la mesure des temps de réponse.
 
+### Environnement du test de capacité
+
+Lors d’un [cinquième contrôle GitHub](https://github.com/mehdi7129/KataLog/actions/runs/50392511869/attempts/1),
+la première consultation du registre a pris **748 ms**. Les quatre suivantes
+ont pris moins de 35 ms. Les sept autres requêtes, les contrôles d’identité
+et les huit tests Swift ont réussi. Le pic de mémoire est de 473,28 Mio.
+Le contrôle SQL reste en échec.
+
+Ces cinq essais GitHub utilisaient le Python de la machine de test
+(3.13.17 avec SQLite 3.50.4). Le moteur livré contient CPython 3.13.15 avec
+SQLite 3.53.1. Cet écart rend les mesures difficiles à comparer.
+Il ne permet pas d’expliquer à lui seul les dépassements.
+
+Pour tester la version embarquée de SQLite, le [workflow de capacité](../.github/workflows/capacity.yml)
+lance désormais le même script de mesure avec le Python qui sert à construire
+le moteur. Les données, les huit requêtes, les cinq répétitions, les contrôles
+d’identité et les plafonds restent inchangés. Chaque exécution crée sa propre
+bibliothèque. Les résultats avec cet environnement figurent dans les
+[notes de la release](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0).
+Cette évolution du test ne change aucune archive publiée.
+
 ## Test d’annulation USB
 
 Sur le [premier essai du commit fusionné](https://github.com/mehdi7129/KataLog/actions/runs/50314220699/attempts/1),

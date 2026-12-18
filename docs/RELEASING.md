@@ -32,6 +32,21 @@ La [recette 0.8.8](RELEASE-0.8.8.md) conserve uniquement ses résultats historiq
 Le [plan et sa double vérification](PLAN-USB-INTEL-RELEASE.md) décrivent les décisions
 USB/Intel. Le [banc USB](USB-COLLECTION.md#banc-sans-matériel) ne contacte aucun matériel.
 
+### Mesurer la capacité avec le moteur de distribution
+
+[Le workflow de capacité](../.github/workflows/capacity.yml) prépare le même
+CPython et les mêmes dépendances que le bundle via `tools/build-engine.sh`.
+Le test SQL s’exécute avec le Python de cet environnement. Il mesure les
+requêtes sur la bibliothèque synthétique, sans inclure le lancement de la
+partie graphique ni le temps de construction du moteur.
+
+Pour comparer deux mesures, conserver les rapports `engine-runtime.json`
+(versions et empreintes du moteur), `context.json` (machine et interpréteur)
+et `library.json` (version SQLite, mémoire, identités et durées).
+Le manifeste du moteur peut être comparé à celui de l’app dans
+`Contents/Helpers/KataLogEngine.app/Contents/Resources/runtime-manifest.json`.
+Conserver aussi les échecs et indiquer l’environnement de chaque résultat.
+
 ## Construire nativement
 
 Sur un Mac Apple Silicon.
