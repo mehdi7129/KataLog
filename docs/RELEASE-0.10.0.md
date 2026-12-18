@@ -91,7 +91,7 @@ Le [banc GitHub](https://github.com/mehdi7129/KataLog/actions/runs/50306136012) 
 | Carte | 38,2 | 31,5 |
 | Registre des drones | 81,8 | 241,5 |
 
-Sur les deux machines, les huit requêtes passent sous les 500 ms. Le test SQL
+Lors de ces deux mesures, les huit requêtes passent sous les 500 ms. Le test SQL
 respecte aussi son plafond de 512 Mio de mémoire résidente, avec un pic de
 511,5 Mio sur le runner GitHub et de 288,9 Mio en local. La marge sur le runner
 est faible. La création initiale de l’index précède ces requêtes et a demandé
@@ -102,6 +102,35 @@ réparties entre 500 appareils fictifs, l’intervalle maximal entre deux
 exécutions de la tâche témoin sur le `MainActor` est de 146,8 ms. Le processus de test atteint 577,6 Mio
 de mémoire résidente. Ce scénario ne fait aucune requête réseau et ne mesure
 donc pas le débit d’une flotte physique.
+
+### Variabilité observée pendant la publication du flux
+
+Le contrôle de la [documentation et du flux signé](https://github.com/mehdi7129/KataLog/commit/af06229ef0fc18067dac32de9b56b2eae9291079)
+a reproduit des dépassements sur GitHub. Ce commit conserve le moteur, les requêtes
+SQL et le banc du tag publié. Les quatre tentatives ci-dessous ont échoué.
+Les mesures initiales restent valables pour leurs exécutions respectives.
+Elles ne garantissent pas une consultation en moins de 500 ms dans toutes les conditions.
+
+| Exécution | Vue d’ensemble · p95 (ms) | Un contrôleur · p95 (ms) | Pic (Mio) | Bilan SQL |
+| --- | ---: | ---: | ---: | --- |
+| [GitHub · 1](https://github.com/mehdi7129/KataLog/actions/runs/50383678366/attempts/1) | 503,97 | 510,02 | 465,34 | Échec · latence |
+| [GitHub · 2](https://github.com/mehdi7129/KataLog/actions/runs/50383678366/attempts/2) | 850,74 | 696,34 | 466,69 | Échec · latence |
+| [GitHub · 3](https://github.com/mehdi7129/KataLog/actions/runs/50383678366/attempts/3) | 265,36 | 251,52 | 512,17 | Échec · mémoire |
+| [GitHub · 4](https://github.com/mehdi7129/KataLog/actions/runs/50383678366/attempts/4) | 709,44 | 482,07 | 462,30 | Échec · latence |
+| Mac local · tag publié | 117,70 | 110,25 | 441,88 | Réussi |
+
+Pour les six requêtes absentes du tableau, le p95 est resté sous 500 ms
+à chaque essai. Lors du troisième essai, le pic de mémoire a dépassé le
+plafond de 176 Kio. Les contrôles d’identité des résultats et les huit tests
+Swift ciblés ont réussi lors des quatre passages sur GitHub.
+Les durées et la mémoire varient entre machines. La cause de ces écarts reste inconnue.
+Les seuils de 500 ms et 512 Mio ont été conservés sur toutes les exécutions.
+
+Sur une bibliothèque synthétique de même taille, une comparaison locale des
+requêtes avant et après l’ajout des références moteur a produit les mêmes
+données sur neuf réponses, deuxième page des messages comprise. Seules les
+heures de génération et de vérification de disponibilité des sources diffèrent.
+Ce contrôle de contenu est distinct de la mesure des temps de réponse.
 
 ## Test d’annulation USB
 
