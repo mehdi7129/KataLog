@@ -1,12 +1,13 @@
 # Changelog
 
-Version publiée : **0.9.0**, build **28**, le **14 novembre 2026**.
 [Télécharger KataLog](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Instructions de mise à jour](docs/UPDATING.md).
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.10.0 · build 33 en préparation
+## 0.10.0 · build 33
+
+[Compatibilité, installation et vérifications](docs/RELEASE-0.10.0.md)
 
 - **Synthèse → Moteurs** relie chaque signal Aqua au moteur identifié dans le log. Les messages conservent le texte du firmware, le nœud CAN, l’index et le paramètre utilisé. Une référence absente ou ambiguë est signalée.
 - Les nouvelles copies incluent l’alias du drone identifié et l’heure de début du log quand elle est connue. Le Finder reprend l’horodatage GPS de l’Historique. Les anciens fichiers gardent leur nom.

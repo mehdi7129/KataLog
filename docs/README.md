@@ -1,7 +1,7 @@
 # Documentation de KataLog
 
 Télécharger la [dernière version stable](https://github.com/mehdi7129/KataLog/releases/latest).
-Le candidat **0.10.0 (build 33)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
+KataLog **0.10.0 (build 33)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
 stable ARM. Les détails par version figurent dans le [changelog](../CHANGELOG.md).
 Pour installer l’app, commencer par le [README du projet](../README.md#installer).
 
@@ -304,7 +304,8 @@ reconnu comme le même drone physique.
 La [contribution](../CONTRIBUTING.md) décrit l’environnement, les tests et les
 builds locaux. La [direction visuelle](../DESIGN.md) décrit les conventions de l’interface.
 
-La [recette 0.9.0](RELEASE-0.9.0.md) consigne la qualification du candidat publié,
+La [recette 0.10.0](RELEASE-0.10.0.md) détaille la qualification sur macOS 27.
+La [recette 0.9.0](RELEASE-0.9.0.md) consigne la qualification de la génération précédente,
 les quatre hôtes natifs ARM/Intel et les limites de ces contrôles. Les
 [mesures de capacité du 14 novembre 2026](CAPACITY-2026-11-14.md) conservent
 les résultats bruts, y compris les budgets non atteints ; elles ne garantissent
@@ -328,6 +329,7 @@ remplacent pas l’état de la
 
 | Étape | Documents |
 | --- | --- |
+| 0.10.0 | [Qualification](RELEASE-0.10.0.md), [moteurs Aqua](../README.md#identifier-un-moteur-aqua), [mise à jour](UPDATING.md#passage-à-0100) |
 | 0.9.0 | [Qualification](RELEASE-0.9.0.md), [capacité et limites](CAPACITY-2026-11-14.md), [plan et double vérification](PLAN-USB-INTEL-RELEASE.md), [USB](USB-COLLECTION.md) |
 | 0.8.8 | [Release](RELEASE-0.8.8.md), [clarté des explications](../research/alerts/CLARITY-20261015.md) |
 | 0.8.7 | [Release](RELEASE-0.8.7.md), [catalogue des alertes](../research/alerts/README.md) |

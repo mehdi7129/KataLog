@@ -1,6 +1,6 @@
 # Distribution macOS hors App Store
 
-La candidate **0.10.0, build 33** cible exclusivement **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué et le flux Sparkle stable est
+La [version 0.10.0, build 33](RELEASE-0.10.0.md) cible exclusivement **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué et le flux Sparkle stable est
 `updates/stable/appcast.xml`. GitHub conserve les versions Intel historiques.
 
 La version **0.9.0, build 28** est publiée le **14 novembre 2026**, après

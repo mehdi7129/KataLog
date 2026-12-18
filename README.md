@@ -8,27 +8,28 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**0.10.0 en préparation · macOS 27.x · Apple Silicon · GPL-3.0-only**
+**0.10.0 · build 33 · macOS 27.x · Apple Silicon · GPL-3.0-only**
 
 [**Télécharger la version stable**](https://github.com/mehdi7129/KataLog/releases/latest) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
-Cette branche ajoute la [reprise des grands logs](#reprendre-un-grand-log)
-et la possibilité de [vider la file de téléchargement](#vider-la-file-de-téléchargement).
-Les [alias des drones](docs/STOCK-IDENTITY.md) apparaissent sur la carte et
-dans le [nom des nouvelles copies](#retrouver-un-log-dans-le-finder).
-Ces fonctions seront disponibles à partir de la **0.10.0**.
+## Nouveautés de la 0.10.0
+
+- **[Moteurs Aqua](#identifier-un-moteur-aqua)**. Dans la synthèse du vol, repérez le moteur concerné, par exemple **E02**, puis ouvrez ses messages. KataLog indique quand le log ne permet pas de l’identifier.
+- **[Collecte GCS](#reprendre-un-grand-log)**. Reprenez un grand log, attendez la fin de son écriture ou [videz la file](#vider-la-file-de-téléchargement) en conservant les copies vérifiées.
+- **[Alias et horaires](#retrouver-un-log-dans-le-finder)**. Retrouvez le nom du drone sur la carte et dans le nom des nouvelles copies, avec l’heure du vol lorsqu’elle est connue.
 
 ## Installer
 
 | Version | Mac compatible | Disponibilité |
 | --- | --- | --- |
-| 0.9.0 · build 28 | Apple Silicon ou Intel, macOS 15 ou ultérieur | [Version stable](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
-| 0.10.0 · build 33 | Apple Silicon, macOS 27.x uniquement | En préparation sur cette branche |
+| 0.10.0 · build 33 | Apple Silicon sous macOS 27.x | [Versions publiées](https://github.com/mehdi7129/KataLog/releases) · [Vérifications](docs/RELEASE-0.10.0.md) |
+| 0.9.0 · build 28 | Intel ou Apple Silicon, à partir de macOS 15 | [Télécharger la 0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
 
-Dans les [téléchargements de la version stable](https://github.com/mehdi7129/KataLog/releases/latest),
-choisissez le DMG **arm64** pour Apple Silicon ou **x86_64** pour Intel.
+Pour Apple Silicon sous macOS 27.x, choisissez le DMG **arm64** de la 0.10.0.
+Pour macOS 15 ou 26, choisissez la 0.9.0 dans l’architecture de votre Mac.
+Sur Intel, utilisez le DMG **x86_64** de la 0.9.0.
 
 Quittez KataLog, ouvrez le DMG, glissez **KataLog.app** dans **Applications**,
 éjectez le disque, puis lancez l’app. Les distributions stables sont signées
@@ -219,7 +220,8 @@ présentes et, pour les événements binaires, du dictionnaire exact du firmware
 
 Ouvrez **Réglages → Mises à jour → Rechercher une mise à jour**, puis choisissez
 **Installer et redémarrer**. Terminez les imports, collectes et exports en cours.
-Chaque architecture reçoit son propre flux signé. Vous pouvez aussi remplacer
+Le flux signé tient compte de votre processeur et de votre version de macOS.
+Le flux Intel reste sur la 0.9.0. Vous pouvez aussi remplacer
 manuellement l’app avec le DMG correspondant à votre Mac.
 
 [Conservation des données et mises à jour](docs/UPDATING.md)
