@@ -176,7 +176,34 @@ for fichier in "$ZIP_FINAL" "$DMG_FINAL"; do
 done
 ```
 
-Le runner GitHub hébergé est `xcode-27`. Chaque job macOS vérifie l’architecture native, l’absence de Rosetta et la majeure mesurée. La promotion exige des empreintes d’instance distinctes, y compris lorsque les versions mineures sont identiques. [Annonce du runner GitHub](https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/).
+### Vérifier les deux instances macOS
+
+Les deux jobs [`xcode-27`](https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/)
+vérifient l’architecture native, l’absence de Rosetta et la version du système.
+Chaque [runner hébergé par GitHub](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
+exécute ce test dans une machine virtuelle. Le job Linux d’attestation consulte
+l’[API des jobs GitHub](https://docs.github.com/en/rest/actions/workflow-jobs)
+pour la tentative exacte. Les deux jobs doivent avoir réussi sur `main` au
+commit attendu, avec des identifiants de runner et de session de démarrage distincts.
+
+Deux machines virtuelles peuvent présenter la même empreinte de
+`IOPlatformUUID`. Dans ce cas, les intervalles des deux **étapes de test
+natives** doivent se chevaucher strictement. Un redémarrage successif sur
+la même machine ne satisfait pas ce contrôle. Les identifiants de jobs, de
+runners et les heures UTC des étapes figurent dans `hostedAssignments` du
+prédicat signé. Les deux jobs macOS gardent `permissions: {}`.
+
+Pour rejouer la vérification, télécharger les reçus et conserver la réponse
+GitHub à côté des archives de validation. Passer ce JSON à
+`tools/qualify-promotion.py` avec `--github-jobs`.
+
+```sh
+gh api "repos/mehdi7129/KataLog/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" > hosted-jobs.json
+```
+
+Si une des deux machines manque ou si les contrôles doivent être rejoués,
+relancer les deux tests ensemble. Les reçus de tentatives différentes ne
+peuvent pas être combinés.
 
 Vérifier le fichier XML définitif avec `python3 tools/update-feed.py verify-platform --feed "$FEED_LOCAL" --build 33`. L’entrée du build 33 doit fixer `hardwareRequirements=arm64`, `minimumSystemVersion=27.0` et `maximumSystemVersion=28a0`. Le comparateur de Sparkle 2.10.0 classe cette borne juste avant la version numérique 28 et au-dessus des versions numériques 27.x. Une modification de l’XML impose de signer et vérifier à nouveau le flux.
 
