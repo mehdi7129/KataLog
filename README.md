@@ -25,7 +25,7 @@ Ces fonctions seront disponibles à partir de la **0.10.0**.
 | Version | Mac compatible | Disponibilité |
 | --- | --- | --- |
 | 0.9.0 · build 28 | Apple Silicon ou Intel, macOS 15 ou ultérieur | [Version stable](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
-| 0.10.0 · build 32 | Apple Silicon, macOS 27.x uniquement | En préparation sur cette branche |
+| 0.10.0 · build 33 | Apple Silicon, macOS 27.x uniquement | En préparation sur cette branche |
 
 Dans les [téléchargements de la version stable](https://github.com/mehdi7129/KataLog/releases/latest),
 choisissez le DMG **arm64** pour Apple Silicon ou **x86_64** pour Intel.
@@ -171,6 +171,7 @@ files en pause et relie ces demandes aux fichiers vérifiés du ZIP.
 | --- | --- |
 | Historique et clients | Retrouver un log, filtrer les appareils et organiser les analyses par client. |
 | Fiches de log | Lire la synthèse, les messages, les notes et les courbes batterie, GNSS et EKF. |
+| Moteurs Aqua | Voir quel moteur a signalé une anomalie et retrouver ses messages. |
 | Alertes | Filtrer les messages et consulter leur sens, les vérifications proposées, les limites et les sources. |
 | Carte | Voir le nom attribué au drone, suivre les trajectoires et rechercher par lieu, coordonnées ou rayon. |
 | Comparaison | Comparer le firmware et les paramètres de deux logs d’un même contrôleur. |
@@ -182,6 +183,27 @@ Pour nommer un Aqua, choisir **Identifier** dans **Collecte GCS** ou dans
 **Drones** si le drone est hors ligne. La carte et l’historique reprennent ce nom
 pour les anciens logs du même contrôleur dès que KataLog peut confirmer le lien.
 Aucun réimport n’est nécessaire.
+
+### Identifier un moteur Aqua
+
+Dans **Historique**, ouvrir le log puis consulter **Synthèse → Moteurs**.
+**Voir les messages** isole les observations du moteur choisi. **Références du log**
+affiche les paramètres qui justifient chaque référence, même pour un moteur sans
+alerte. Dans **Messages**, on peut aussi chercher une référence comme `E02`.
+
+Sur un même nœud CAN 111, l’index 1 peut porter **E02**, **F02** ou **G02**.
+KataLog consulte `UAVCAN1_M_ID` dans le fichier ouvert. Renommer le drone ne
+change donc jamais la référence d’un moteur. Si les données manquent ou se
+contredisent, la fiche indique **Référence moteur indéterminée** et conserve
+les détails disponibles. Ouvrir une ancienne fiche avec sa source locale permet
+de compléter les références.
+
+Dans **Alertes**, chaque groupe affiche les références présentes dans la
+sélection et le nombre de messages qui restent sans attribution lorsque
+seule une partie a pu être identifiée. Ouvrir le groupe pour voir le détail
+de chaque occurrence.
+
+### Comprendre les observations
 
 Les thèmes clair, sombre et système sont disponibles. Le **mode avancé** donne
 accès aux événements, paramètres, topics et mesures détaillées.

@@ -97,7 +97,7 @@ struct AnalysisRevisionsView: View {
                             DisclosureGroup("Messages conservés · \(log.messages.count)") {
                                 LazyVStack(alignment: .leading, spacing: 10) {
                                     ForEach(log.messages) { message in
-                                        Text("\(message.level) · \(String(format: "%.2f", message.timestampSeconds)) s · \(message.text)").font(.caption).textSelection(.enabled)
+                                        Text("\(message.level) · \(String(format: "%.2f", message.timestampSeconds)) s · \(message.identifiedText)").font(.caption).textSelection(.enabled)
                                     }
                                 }.padding(.top, 8)
                             }

@@ -1,6 +1,6 @@
 # Mises à jour de KataLog
 
-La génération **0.10.0 (build 32)** cible les Mac **Apple Silicon** sous **macOS 27.x exclusivement**. Le moteur Python est embarqué.
+La génération **0.10.0 (build 33)** cible les Mac **Apple Silicon** sous **macOS 27.x exclusivement**. Le moteur Python est embarqué.
 
 Sur Apple Silicon, ouvrez **Réglages → Mises à jour → Rechercher une mise à jour**
 ou téléchargez le DMG `arm64` de la

@@ -142,7 +142,9 @@ public enum ReportRenderer {
             for logID in byLog.keys.sorted() {
                 if isCancelled() { return "" }
                 guard let occurrence = byLog[logID]?.first, let logIndex = logIndices[logID] else { continue }
-                out.append("<tr class=\"group-occurrence\" data-log=\"\(h(logID))\"><td>\(h(occurrence.droneName))</td><td><a href=\"#log-\(logIndex)\" data-open-log=\"log-\(logIndex)\">\(h(logs[logIndex].fileName)) · \(h(occurrence.date))</a></td><td class=\"occurrence-message-count\">\(byLog[logID]!.count)</td></tr>")
+                let motors = Set(byLog[logID]!.compactMap { $0.message.motor?.description })
+                    .sorted().map { "<small>\(h($0))</small>" }.joined()
+                out.append("<tr class=\"group-occurrence\" data-log=\"\(h(logID))\"><td>\(h(occurrence.droneName))\(motors)</td><td><a href=\"#log-\(logIndex)\" data-open-log=\"log-\(logIndex)\">\(h(logs[logIndex].fileName)) · \(h(occurrence.date))</a></td><td class=\"occurrence-message-count\">\(byLog[logID]!.count)</td></tr>")
             }
             out.append("</tbody></table></div></noscript><div class=\"lazy-occurrence-table\" hidden></div></div></details>")
         }
@@ -177,7 +179,8 @@ public enum ReportRenderer {
                 for (messageIndex, message) in log.messages.enumerated() {
                     if isCancelled() { return "" }
                     let family = h(message.family) + (message.sourceFamily.map { "<small>Manuelle · détectée : \(h($0))</small>" } ?? "")
-                    out.append("<tr class=\"message-row\" data-index=\"\(messageIndex)\"><td class=\"mono\">\(number(message.timestampSeconds))</td><td>\(severity(message.level))</td><td>\(family)</td><td class=\"raw\">\(h(message.text))</td></tr>")
+                    let motor = message.motor.map { "<strong>\(h($0.description))</strong><br>" } ?? ""
+                    out.append("<tr class=\"message-row\" data-index=\"\(messageIndex)\"><td class=\"mono\">\(number(message.timestampSeconds))</td><td>\(severity(message.level))</td><td>\(family)</td><td class=\"raw\">\(motor)\(h(message.text))</td></tr>")
                 }
                 out.append("</tbody></table></div></noscript><div class=\"lazy-message-table\" hidden></div>")
                 out.append(detailedSections(log, escape: h, number: number, isCancelled: isCancelled))
@@ -206,6 +209,7 @@ public enum ReportRenderer {
                   "family": m.family, "title": m.title, "text": m.text, "isAlert": m.isAlert,
                   "timeSeconds": m.timestampSeconds.isFinite ? m.timestampSeconds as Any : NSNull()]
                  if let source = m.sourceFamily { value["sourceFamily"] = source }
+                 if let motor = m.motor { value["motorLabel"] = motor.description }
                  return value
              }]
         }
@@ -245,6 +249,14 @@ public enum ReportRenderer {
     private static func detailedSections(_ log: FlightLog, escape h: (String) -> String,
                                          number: (Double) -> String, isCancelled: () -> Bool) -> String {
         var sections: [String] = []
+        if let diagnostics = log.motorDiagnostics, !diagnostics.faults.isEmpty {
+            sections.append("<details class=\"technical motor-faults\"><summary>Relevés moteur · torqeedo_error</summary><ul>")
+            for fault in diagnostics.faults {
+                if isCancelled() { return "" }
+                sections.append("<li>\(h(fault.motor.description)) · code \(fault.code) × \(fault.count) · \(number(fault.firstSeconds)) à \(number(fault.lastSeconds)) s</li>")
+            }
+            sections.append("</ul><p>Un message et un relevé peuvent décrire le même défaut.</p></details>")
+        }
         if let parameters = log.parameters {
             sections.append("<details class=\"technical parameters-detail\"><summary>Paramètres initiaux · \(parameters.count)</summary>")
             if parameters.isEmpty { sections.append("<p>Aucun paramètre initial enregistré.</p>") }

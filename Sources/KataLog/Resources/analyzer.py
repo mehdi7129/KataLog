@@ -30,6 +30,7 @@ from pyulog import ULog
 # Works both as a bundled CLI and when loaded by file path in test tools.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from flight_data import enrich
+from motor_references import mark_unavailable, needs_enrichment, observe_parameter
 # Public compatibility names remain available to storage, reports and callers.
 from analysis_revisions import (ANALYSIS_REVISION_VERSION, MAX_ANALYSIS_BYTES,
                                 MAX_REVISION_STORAGE_BYTES, RevisionBudgetError,
@@ -294,7 +295,7 @@ def base_log(path, root, digest, size):
     }
 
 
-def preflight(path, admitted=None):
+def preflight(path, admitted=None, motor_parameters=None):
     """Validate ULog record framing, including potentially truncated final data.
 
     pyulog can accept a truncated last record without setting file_corruption.
@@ -341,7 +342,10 @@ def preflight(path, admitted=None):
                 if not 65 <= kind <= 90:
                     issues.append(f"Type de message ULog invalide à l'octet {offset}.")
                     break
-                stream.seek(count, os.SEEK_CUR)
+                if kind == ULog.MSG_TYPE_PARAMETER and motor_parameters is not None and count <= 48:
+                    observe_parameter(motor_parameters, stream.read(count))
+                else:
+                    stream.seek(count, os.SEEK_CUR)
                 records += 1
         if records == 0:
             raise ValueError("ULog sans message exploitable.")
@@ -623,7 +627,8 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
     if log['id'] != digest or log['sizeBytes'] != size:
         raise ValueError('Le contexte d’origine ne correspond pas au fichier analysé.')
     try:
-        log["issues"].extend(preflight(path, admitted))
+        motor_parameters = {}
+        log["issues"].extend(preflight(path, admitted, motor_parameters))
         diagnostics = io.StringIO()
         with contextlib.redirect_stdout(diagnostics):
             # Do not filter topics: filtered pyulog.last_timestamp can shorten
@@ -713,7 +718,8 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
                 candidate = Path(event_dictionary_directory) / (expected + '.json.xz')
                 if candidate.is_file() and not candidate.is_symlink():
                     dictionary_path = candidate
-        enrich(log, ulog, detailed=detailed, dictionary_path=dictionary_path, track_sink=track_sink)
+        enrich(log, ulog, detailed=detailed, dictionary_path=dictionary_path, track_sink=track_sink,
+               motor_parameters=motor_parameters)
         log["status"] = "partial" if log["issues"] else "ok"
     except ImportLimitError:
         raise
@@ -729,6 +735,11 @@ def analyze_file(path, root, digest=None, detailed=False, event_dictionary_direc
         log["flightObservedSeconds"] = None
         log["coverage"].append("Fichier non analysable; aucune absence d'alerte ne peut en être déduite.")
     return log
+
+
+def reusable_summary(encoded):
+    summary = json.loads(encoded)
+    return summary.get('status') != 'error' and not needs_enrichment(summary)
 
 
 def remember_log(db, log):
@@ -917,7 +928,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                     db.execute('DELETE FROM source_folder_retirements WHERE path=?', (str(root),))
                 signature = stat_signature(before)
                 cached = db.execute("SELECT files.*,logs.parser_version,logs.summary AS cached_summary FROM files JOIN logs ON logs.id=files.log_id WHERE path=?", (absolute,)).fetchone()
-                if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and json.loads(cached["cached_summary"]).get("status") != "error":
+                if verified is None and cached and tuple(cached[key] for key in ("size", "mtime_ns", "ctime_ns", "inode")) == signature and cached["parser_version"] == PARSER_VERSION and reusable_summary(cached["cached_summary"]):
                     origin_context = analysis_origin(path, root, cached['log_id'], before.st_size, json.loads(cached['cached_summary']))
                     managed = archive_import(cached['log_id'], index, path, signature, origin_context, (stream, before))
                     # Card name metadata can appear after the first import.
@@ -948,7 +959,7 @@ def _scan(root, database, output, progress, skip_snapshot, archive_destination, 
                 if archive_result is not None and digest_file(managed, admitted=analysis_stream) != digest:
                     raise ArchiveImportError("La copie d’archive a changé avant son analyse.")
                 full_tracks = []
-                if existing and existing["parser_version"] == PARSER_VERSION and json.loads(existing["summary"]).get("status") != "error":
+                if existing and existing["parser_version"] == PARSER_VERSION and reusable_summary(existing["summary"]):
                     saved = json.loads(existing["summary"])
                     _, name = card_context(path, root)
                     if name and saved["droneName"] == "Drone non identifié":
@@ -1076,6 +1087,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
             result['metadata']['analysisRevisionSHA'] = row['analysis_sha256']
             result['metadata']['detailCacheStatus'] = 'historical'
             result['metadata']['detailParserVersion'] = row['parser_version']
+            for message in result.get('messages', []):
+                mark_unavailable(message)
             known_files = {row['path']: row for row in db.execute("SELECT * FROM files WHERE path IN (SELECT path FROM sources WHERE log_id=?)", (log_id,))}
             attach_source_availability(result, sources, known_files)
             from library_clients import attach
@@ -1105,7 +1118,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
                               and available_dictionary.is_file() and not available_dictionary.is_symlink()
                               and (previous.get('eventDictionary', {}).get('status') != 'ready'
                                    or previous.get('eventDictionary', {}).get('sha256') != expected_dictionary)) if previous else False
-        if previous is not None and cached["parser_version"] == PARSER_VERSION and not dictionary_changed:
+        if (previous is not None and cached["parser_version"] == PARSER_VERSION
+                and not dictionary_changed and not needs_enrichment(previous, detailed=True)):
             result = previous
             cache_status = 'previous' if retained_revision else 'current'
             if retained_revision:
@@ -1139,6 +1153,8 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
                     raise ValueError("Source ULog absente ou modifiée : les résumés restent conservés. Réimportez une copie originale pour ouvrir ses détails.")
                 result = previous
                 cache_status = "previous"
+                for message in result.get('messages', []):
+                    mark_unavailable(message)
                 reason = "recalcul impossible" if errors else "source absente ou modifiée"
                 if dictionary_changed:
                     reason += ' ; dictionnaire exact disponible mais traduction non recalculée'
@@ -1178,10 +1194,13 @@ def detail(log_id, database, output=None, read_only=False, revision=None):
                 db.commit()
             checksum = hashlib.sha256(persisted[1].encode()).hexdigest()
             revision_row = db.execute("SELECT id,log_id,kind,parser_version,analysis_sha256,created_at,size_bytes FROM analysis_revisions WHERE log_id=? AND kind='detail' AND parser_version=? AND analysis_sha256=?", (log_id, persisted[0], checksum)).fetchone()
-        if revision_row:
-            result['analysisRevision'] = revision_metadata(db, revision_row)
-        elif retained_revision:
-            result['analysisRevision'] = revision_metadata(db, retained_revision)
+        # A read-only recalculation is transient. It must not claim the hash
+        # of the older, still persisted detail it just supplemented.
+        if not read_only or result is previous:
+            if revision_row:
+                result['analysisRevision'] = revision_metadata(db, revision_row)
+            elif retained_revision:
+                result['analysisRevision'] = revision_metadata(db, retained_revision)
         known_files = {row['path']: row for row in db.execute("SELECT * FROM files WHERE path IN (SELECT path FROM sources WHERE log_id=?)", (log_id,))}
         attach_source_availability(result, sources, known_files)
         from library_clients import attach

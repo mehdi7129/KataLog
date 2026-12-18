@@ -2,7 +2,7 @@
 
 ## Candidat courant
 
-La génération 0.10.0 (32) est destinée exclusivement à macOS 27.x sur Apple Silicon. Les conteneurs finaux et le feed suivent la [procédure de distribution](RELEASING.md). GitHub indique la [dernière version effectivement publiée](https://github.com/mehdi7129/KataLog/releases/latest).
+La génération 0.10.0 (33) est destinée exclusivement à macOS 27.x sur Apple Silicon. Les conteneurs finaux et le feed suivent la [procédure de distribution](RELEASING.md). GitHub indique la [dernière version effectivement publiée](https://github.com/mehdi7129/KataLog/releases/latest).
 
 ## État de la distribution 0.9.0
 

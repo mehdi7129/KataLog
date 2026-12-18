@@ -63,6 +63,7 @@
 		6EF20646AD4817137B1BC471 /* GCSModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9BF98186288FB77D7CDC93D /* GCSModels.swift */; };
 		6F05FE6129C7D6A5FBA722D4 /* GCSQueueRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 509DD61E32EADEC4B75D6E54 /* GCSQueueRepository.swift */; };
 		7276B68CDF1D08A1D5BB2734 /* USBCollectionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1076F0288C598BB60E0B94FE /* USBCollectionModels.swift */; };
+		752F718481195B747D8F6EB1 /* MotorDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD97E87B2BA163DEF4A723FF /* MotorDiagnostics.swift */; };
 		7706D666FE74BF8BB7DC6420 /* LibraryStorageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2199BD4DC630CCF86B4C4F8 /* LibraryStorageService.swift */; };
 		77F0C88A506BE0B40E028ED3 /* MaskImpact06.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFF65C0B487A5E345983033B /* MaskImpact06.swift */; };
 		7C6D3C71BF1E27AF0BE9FD75 /* CoreLibraryUX.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54FB48920B4EBE713B760440 /* CoreLibraryUX.swift */; };
@@ -89,9 +90,11 @@
 		ACF822B9667F85A61B64722B /* LibraryStore+Maintenance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02B03EEE99591A5CF438442 /* LibraryStore+Maintenance.swift */; };
 		AD703E61D8DD32144C991593 /* RecordedMetadataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2E283DB8D687AB07D82F948 /* RecordedMetadataView.swift */; };
 		AD99079BA035AFD388F3DD67 /* signal_assessment.py in Resources */ = {isa = PBXBuildFile; fileRef = 293BF69519EAB96FA6E8F777 /* signal_assessment.py */; };
+		ADF2BD8CF038F262EB53E592 /* FlightMotorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B082405AEE116E1C7B8283CB /* FlightMotorView.swift */; };
 		AFC4E1BC00350A4426AD22E7 /* GCSStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44288B5CAF3F1AFD2A1B24A7 /* GCSStore.swift */; };
 		B0177B018900B553C71F4DC6 /* DiagnosticView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1FDB937BBB983BCB1B98625 /* DiagnosticView.swift */; };
 		B4ADDAF875A5564B4E180EF0 /* GCSCollectionActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9CCC7A73F1DE39703557F81 /* GCSCollectionActivity.swift */; };
+		B6A2BDD76C75ADCD2A5A6819 /* motor_references.py in Resources */ = {isa = PBXBuildFile; fileRef = 8A2ADA7A618911A89AC3D109 /* motor_references.py */; };
 		B733E9AEBC091B4723F3A709 /* LibraryWriterLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46D1BE9A940609E99FB3ECAA /* LibraryWriterLease.swift */; };
 		B74F8DD4BE4540C99EFAD435 /* DiagnosticStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 774ECB82F30B1BD18515741C /* DiagnosticStore.swift */; };
 		B7FB782F83E6735C68F14563 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 8313E156EF1AEF1010BAD510 /* Sparkle */; };
@@ -201,6 +204,7 @@
 		80024FC6CB6B1A605D5B7425 /* LibraryStore+Import.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryStore+Import.swift"; sourceTree = "<group>"; };
 		81608F1EC59D6A4B4309FB7A /* ApplicationLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationLifecycle.swift; sourceTree = "<group>"; };
 		85F83077C2622F2D653FD323 /* ReportScopeManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportScopeManifest.swift; sourceTree = "<group>"; };
+		8A2ADA7A618911A89AC3D109 /* motor_references.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = motor_references.py; sourceTree = "<group>"; };
 		8B5BE6BDA87F822ED233D32F /* DroneAnnotations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroneAnnotations.swift; sourceTree = "<group>"; };
 		8BD0FD552B59F2648074683D /* LibraryNavigationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryNavigationStore.swift; sourceTree = "<group>"; };
 		8CBB1A0BBFB7632EBE80C42A /* TelemetryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryService.swift; sourceTree = "<group>"; };
@@ -218,6 +222,7 @@
 		A9A172B8D44CC0C1F51B4646 /* Workspace06View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace06View.swift; sourceTree = "<group>"; };
 		AD541BCB131D49CF40F668A0 /* EngineRuntimeResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineRuntimeResolver.swift; sourceTree = "<group>"; };
 		B026F80BFABB5D3B2AE6107F /* ReportStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportStyle.swift; sourceTree = "<group>"; };
+		B082405AEE116E1C7B8283CB /* FlightMotorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightMotorView.swift; sourceTree = "<group>"; };
 		B085C2B7B159C343A410F297 /* FlightStudyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightStudyStore.swift; sourceTree = "<group>"; };
 		B1EE23A87F76652BFFAF41B7 /* library_storage.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = library_storage.py; sourceTree = "<group>"; };
 		B2199BD4DC630CCF86B4C4F8 /* LibraryStorageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStorageService.swift; sourceTree = "<group>"; };
@@ -247,6 +252,7 @@
 		D9725E1DD4102C316B4DBDFB /* ReportExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportExportService.swift; sourceTree = "<group>"; };
 		DC36BEBC525C10247219C76B /* UpdatePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatePolicy.swift; sourceTree = "<group>"; };
 		DCD4A15E86B6498D3120066A /* SelectionScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionScope.swift; sourceTree = "<group>"; };
+		DD97E87B2BA163DEF4A723FF /* MotorDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotorDiagnostics.swift; sourceTree = "<group>"; };
 		E16084A02D7AC8C706706D48 /* LibraryQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryQuery.swift; sourceTree = "<group>"; };
 		E1A050EC123336047ED0A688 /* LegacyWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyWorkspaceView.swift; sourceTree = "<group>"; };
 		E1FDB937BBB983BCB1B98625 /* DiagnosticView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticView.swift; sourceTree = "<group>"; };
@@ -299,6 +305,7 @@
 				2B53DEF550FF23464ADCB89B /* FlightDetailLoader.swift */,
 				580DA0C78AE7B2EF804C501C /* FlightDetailSession.swift */,
 				00A827A86B61CF8D2BE671D9 /* FlightDetailView.swift */,
+				B082405AEE116E1C7B8283CB /* FlightMotorView.swift */,
 				C823AC8E27FE792570BB618A /* FlightSheet06.swift */,
 				B085C2B7B159C343A410F297 /* FlightStudyStore.swift */,
 				9BCD1CFB308445BA1215D96E /* FlightWindowCoordinator.swift */,
@@ -378,6 +385,7 @@
 				B2199BD4DC630CCF86B4C4F8 /* LibraryStorageService.swift */,
 				46D1BE9A940609E99FB3ECAA /* LibraryWriterLease.swift */,
 				49A90C24B554927A24D87CB4 /* Models.swift */,
+				DD97E87B2BA163DEF4A723FF /* MotorDiagnostics.swift */,
 				E7EE405B99CA1977F2472FB4 /* ParameterComparison.swift */,
 				B80F2C01F1D2B5D5CB596859 /* ProcessLifetime.swift */,
 				D9725E1DD4102C316B4DBDFB /* ReportExportService.swift */,
@@ -417,6 +425,7 @@
 				4EAE586501564398DAC80B69 /* library_sources.py */,
 				B1EE23A87F76652BFFAF41B7 /* library_storage.py */,
 				D4525252C66D61A2A7C104C2 /* local_files.py */,
+				8A2ADA7A618911A89AC3D109 /* motor_references.py */,
 				68BF3D5A5EAA0C8D1FDDBC8B /* output_paths.py */,
 				093578E5BD670A6BAE5A23F7 /* proximity_cache.py */,
 				B7B81D6550EFCFC9AB10269F /* px4_events.py */,
@@ -547,6 +556,7 @@
 				2C65A8F9F63417D88CC74C2F /* library_sources.py in Resources */,
 				4F67B7410FF75722B6A99E25 /* library_storage.py in Resources */,
 				48ED40E4B97A5E029D8BE1F4 /* local_files.py in Resources */,
+				B6A2BDD76C75ADCD2A5A6819 /* motor_references.py in Resources */,
 				A880EE29B8F6179441949718 /* output_paths.py in Resources */,
 				6463301D8D93236E8FB8DEF3 /* proximity_cache.py in Resources */,
 				01FAD357C747066DFEAB7B90 /* px4_events.py in Resources */,
@@ -607,6 +617,7 @@
 				7706D666FE74BF8BB7DC6420 /* LibraryStorageService.swift in Sources */,
 				B733E9AEBC091B4723F3A709 /* LibraryWriterLease.swift in Sources */,
 				3B5A50C2502810407C46FBA6 /* Models.swift in Sources */,
+				752F718481195B747D8F6EB1 /* MotorDiagnostics.swift in Sources */,
 				4B86F6CCC67DEDF0E5E9AA45 /* ParameterComparison.swift in Sources */,
 				E05CC86685E9C9432B51D1A9 /* ProcessLifetime.swift in Sources */,
 				8BFD16EE6274FB18DA381311 /* ReportExportService.swift in Sources */,
@@ -647,6 +658,7 @@
 				41A31E3FDCBD1DE2663547EF /* FlightDetailLoader.swift in Sources */,
 				5D14506D8BC4FE82BE58A739 /* FlightDetailSession.swift in Sources */,
 				C9210DFBEBBEDA89BED4FCF3 /* FlightDetailView.swift in Sources */,
+				ADF2BD8CF038F262EB53E592 /* FlightMotorView.swift in Sources */,
 				D239355F95D69EC834380D99 /* FlightSheet06.swift in Sources */,
 				84987209B56C609F522B0BDA /* FlightStudyStore.swift in Sources */,
 				F071212FAB4F00BC2D60A0D7 /* FlightWindowCoordinator.swift in Sources */,
@@ -853,7 +865,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;
@@ -892,7 +904,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;

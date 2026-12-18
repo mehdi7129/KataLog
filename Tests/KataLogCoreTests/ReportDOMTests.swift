@@ -48,6 +48,32 @@ final class ReportDOMTests: XCTestCase {
         assertEqual(try await page.evaluateJavaScript("document.querySelectorAll('.message-row:not([hidden])').length") as? Int, 3)
     }
 
+    func testSameRawMessageOnTwoMotorsKeepsItsOwnReferenceWhenFiltering() async throws {
+        let raw = "[uavcan:111:] Torqeedo: err:7 motor high current"
+        let logs = [("one", "E02", 6902), ("two", "F02", 7002)].map { id, name, value in
+            let motor = MotorReference(reference: name, index: 1, node: 111, function: 102, parameterValue: value, reason: nil)
+            var signal = message(id, text: raw)
+            signal.motor = motor
+            var flight = log(id, messages: [signal])
+            flight.motorDiagnostics = MotorDiagnostics(motors: [motor], faults: [
+                .init(motor: motor, code: 7, count: 1, firstSeconds: 1, lastSeconds: 1)
+            ])
+            return flight
+        }
+        let page = try await load(snapshot(logs))
+        try await page.evaluateJavaScript("document.querySelector('.alert-group').open=true;document.getElementById('expand-logs').click()")
+        try await wait(in: page, until: "document.querySelectorAll('.group-occurrence small').length===2")
+        assertTrue(try await text(".group-occurrence[data-log='one'] small", in: page).contains("Moteur E02"))
+        assertTrue(try await text(".group-occurrence[data-log='two'] small", in: page).contains("Moteur F02"))
+        try await page.evaluateJavaScript("document.getElementById('report-search').value='f02';document.getElementById('report-search').dispatchEvent(new Event('input',{bubbles:true}));")
+        try await wait(in: page, until: "document.querySelectorAll('.group-occurrence').length===1")
+        assertTrue(try await text(".log-card:not([hidden]) .raw strong", in: page).contains("UAVCAN1_M_ID = 7002"))
+        assertTrue(try await text(".log-card:not([hidden]) .raw", in: page).contains(raw))
+        assertEqual(try await page.evaluateJavaScript("document.querySelector('.log-card:not([hidden]) .motor-faults').hidden") as? Bool, true)
+        try await page.evaluateJavaScript("document.getElementById('reset-filters').click()")
+        assertEqual(try await page.evaluateJavaScript("document.querySelectorAll('.motor-faults:not([hidden])').length") as? Int, 2)
+    }
+
     func testFailsafeIsSeparateFromTextualFamiliesAndMessages() async throws {
         var flight = log("failsafe", messages: [])
         flight.failsafeObserved = true

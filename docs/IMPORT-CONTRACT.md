@@ -45,6 +45,42 @@ inclut le temps au sol et ne remplace pas le temps de vol mesuré. Les dates GPS
 sont en UTC ; aucun fuseau horaire n’est inventé pour une date issue d’un chemin.
 Une alerte enregistrée ne constitue pas une panne matérielle confirmée.
 
+### Références des moteurs Aqua
+
+Le champ facultatif `messages[].motor` appartient à l’occurrence dans le fichier,
+jamais au groupe de messages, à l’alias ou au contrôleur. La détection utilise
+les messages Torqeedo avec un nœud explicite et les demandes de redémarrage
+ActuatorEffectiveness avec un couple index / adresse. Un signal prévol générique
+sans index reste sans attribution, même près d’un défaut horodaté.
+
+1. Croiser les adresses des entrées actives `esc_status.esc[i].esc_address`,
+   les couples `torqeedo_error.motor_id` et `uavcan_node_id`, et les demandes
+   de redémarrage de ce log. Contrôler aussi `actuator_function` et `UAVCAN_EC_FUNC`
+   (paramètre numéroté à partir de 1) lorsqu’ils sont disponibles.
+2. Exiger un lien unique dans les deux sens pour attribuer un message CAN.
+   Lire `UAVCAN0_M_ID` à `UAVCAN3_M_ID` à l’index attesté. La convention utilisée
+   est le code ASCII d’une majuscule multiplié par 100, plus un numéro de 01 à 99.
+   Ainsi, `6902` donne `E02` et `7002` donne `F02`, même si le nœud est identique.
+3. En cas de lien contradictoire, d’identifiant absent, nul, invalide, partagé
+   ou modifié, conserver les champs connus et un motif, sans référence déduite.
+   Un alias, l’ordre de réception et la proximité temporelle ne servent jamais
+   à compléter les données.
+
+Le détail facultatif `motorDiagnostics` liste les références par index et les
+relevés non nuls de `torqeedo_error` par moteur et code, avec nombre, premier et
+dernier temps relatifs. La synthèse privilégie ces relevés sur le texte pour
+éviter de compter deux fois la même observation. Les demandes de redémarrage
+sont comptées séparément. Les clés, sévérités, classifications et décomptes
+des messages d’origine restent inchangés.
+
+Ces champs sont compatibles avec la projection 8. À l’ouverture d’un ancien
+détail concerné, le moteur vérifie la source par empreinte avant de le compléter.
+Le résumé canonique et les révisions archivées restent intacts. La liste des
+alertes peut reprendre l’information si l’occurrence d’origine correspond
+exactement. Pour chaque groupe, la liste ne cumule que les références de la
+sélection active et comptabilise séparément les messages sans référence.
+Les rapports sans identité retirent les références moteur.
+
 ## Requêtes et carte
 
 L’app utilise les requêtes paginées, les agrégats de sélection et les détails à

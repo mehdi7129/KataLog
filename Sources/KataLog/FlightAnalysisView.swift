@@ -374,10 +374,11 @@ struct FlightAnalysisView: View {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text("\(message.level) · t = \(FlightUIFormat.seconds(message.timestampSeconds))")
                                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(style.alertColor(message.level))
+                                    if let motor = message.motor { MotorLabel(motor: motor, compact: true) }
                                     Text(message.text).font(.system(size: 11)).multilineTextAlignment(.leading)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain)
-                                .accessibilityLabel("Message \(message.level), \(FlightUIFormat.seconds(message.timestampSeconds)), \(message.text)")
+                                .accessibilityLabel("Message \(message.level), \(FlightUIFormat.seconds(message.timestampSeconds)), \(message.identifiedText)")
                         }
                         ForEach(events) { event in
                             DisclosureGroup("Événement \(event.eventID.description) · \(event.timeSeconds.map(FlightUIFormat.seconds) ?? "temps absent")") {

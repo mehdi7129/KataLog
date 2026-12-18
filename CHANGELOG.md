@@ -6,8 +6,9 @@ Version publiée : **0.9.0**, build **28**, le **14 novembre 2026**.
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.10.0 · build 32 en préparation
+## 0.10.0 · build 33 en préparation
 
+- **Synthèse → Moteurs** relie chaque signal Aqua au moteur identifié dans le log. Les messages conservent le texte du firmware, le nœud CAN, l’index et le paramètre utilisé. Une référence absente ou ambiguë est signalée.
 - Les nouvelles copies incluent l’alias du drone identifié et l’heure de début du log quand elle est connue. Le Finder reprend l’horodatage GPS de l’Historique. Les anciens fichiers gardent leur nom.
 - **Exporter ce log** propose l’alias actuel et la date du vol pour les fichiers JSON et HTML, y compris pour les logs déjà dans l’Historique.
 - La carte et l’Historique retrouvent le nom attribué en collecte aux Aqua dont le contrôleur est confirmé.

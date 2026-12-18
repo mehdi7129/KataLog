@@ -17,10 +17,11 @@ import struct
 import unicodedata
 import uuid
 from signal_assessment import SignalAccumulator
+from motor_references import mark_unavailable, matches_record, message_evidence
 
 QUERY_VERSION = 1
 PROJECTION_VERSION = 8
-MESSAGE_METADATA_FIELDS = ('source', 'tag', 'rawTimestamp', 'rawLogLevel', 'sourceIndex')
+MESSAGE_METADATA_FIELDS = ('source', 'tag', 'rawTimestamp', 'rawLogLevel', 'sourceIndex', 'motor')
 MAX_QUERY_BYTES = 4 * 1024 * 1024
 MAX_PAGE_SIZE = 200
 MAX_MAP_PAGE_SIZE = 5000
@@ -522,6 +523,8 @@ def project_events(db, identity, parser_version, summary):
         # An old or damaged optional cache must not block all canonical
         # library queries or leave a partly published event projection.
         state, events, encoded_events = 'invalid', None, []
+    if state != 'invalid' and isinstance(value.get('messages'), list) and value.get('motorDiagnostics'):
+        project_motor_references(db, identity, value['messages'])
     db.execute('DELETE FROM kl_events WHERE log_id=?', (identity,))
     translated = 0
     signals = SignalAccumulator()
@@ -538,6 +541,33 @@ def project_events(db, identity, parser_version, summary):
     db.execute('INSERT OR REPLACE INTO kl_event_cache(log_id,summary_hash,parser_version,state,event_count,translated_count,signal_events_json) VALUES(?,?,?,?,?,?,?)',
                (identity, checksum, parser_version, state, len(events or []), translated,
                 json.dumps(signals.observations(), ensure_ascii=False, allow_nan=False)))
+
+
+def project_motor_references(db, identity, messages):
+    """A newly opened detail can supply evidence missing from an old summary.
+
+    Update only the matching occurrence, never the cross-drone definition,
+    classification keys, or the canonical summary and its archived revisions.
+    """
+    for sequence, message in enumerate(messages):
+        if not isinstance(message, dict) or not isinstance(message.get('motor'), dict):
+            continue
+        stamp = message.get('timestampSeconds')
+        if (type(stamp) not in (int, float) or not -1e20 < stamp < 1e20
+                or not all(isinstance(message.get(k), str) for k in ('id', 'level', 'text'))
+                or not matches_record(message['motor'], message['text'])):
+            continue
+        row = db.execute('''SELECT m.metadata_json FROM kl_messages m
+            JOIN kl_definitions d ON m.definition_id=d.id WHERE m.log_id=? AND m.sequence=?
+            AND m.message_id=? AND m.timestamp=? AND d.raw_text=? AND d.level=?''',
+            (identity, sequence, message['id'], float(stamp), message['text'], message['level'])).fetchone()
+        if not row:
+            continue
+        metadata = json.loads(row[0] or '{}')
+        if 'motor' not in metadata:
+            metadata['motor'] = message['motor']
+            db.execute('UPDATE kl_messages SET metadata_json=? WHERE log_id=? AND sequence=?',
+                       (json.dumps(metadata, allow_nan=False), identity, sequence))
 
 
 def string_list(value, field):
@@ -1225,6 +1255,50 @@ def _query_logs(db, request, scope, masks, statement, params, message_active,
     return values, total
 
 
+def _group_motors(db, rows, unfiltered):
+    """Collect only the selected occurrences of motor groups on this page.
+
+    A title or a shared definition can hide many different motor references.
+    A missing record must never inherit another occurrence's reference.
+    """
+    if not rows:
+        return {}
+    counts = {row['id']: row['messageCount'] for row in rows}
+    signals = {}
+    for group, key in db.execute('SELECT id,source_key FROM kl_groups WHERE id IN ('
+                                 + ','.join('?' for _ in counts) + ')', list(counts)):
+        # Source keys are family|level|normalized text, before manual edits.
+        text = key.split('|', 2)[-1]
+        if record := message_evidence(text):
+            signals[group] = (text, record)
+    if not signals:
+        return {}
+    summaries = {g: dict(references=set(), unresolved=counts[g], node=record.get('node'))
+                 for g, (_, record) in signals.items()}
+    # The filtered query has already materialized membership for both tables.
+    # Start with the indexed group IDs, never with a scan of all log messages.
+    source = 'kl_definitions d'
+    if not unfiltered:
+        source += ' CROSS JOIN kl_query_definitions q ON q.id=d.id'
+    source += ' CROSS JOIN kl_messages m INDEXED BY kl_messages_definition ON m.definition_id=d.id'
+    if not unfiltered:
+        source += ' JOIN kl_query_selected s ON s.id=m.log_id'
+    sql = """SELECT d.group_id,CASE WHEN
+             json_type(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END,'$.motor')='object'
+             THEN json_extract(m.metadata_json,'$.motor') END AS motor,COUNT(*)
+             FROM """ + source + ' WHERE d.group_id IN (' + ','.join('?' for _ in signals) + ') GROUP BY 1,2'
+    for group, encoded, count in db.execute(sql, list(signals)):
+        if not encoded:
+            continue
+        motor = json.loads(encoded)
+        if motor.get('reference') and matches_record(motor, signals[group][0]):
+            summaries[group]['references'].add(motor['reference'])
+            summaries[group]['unresolved'] -= count
+    for value in summaries.values():
+        value['references'] = sorted(value['references'])
+    return summaries
+
+
 def _query_groups(db, statement, params, unfiltered, limit, offset, result):
     totals = result["totals"]
     sql = statement + """SELECT group_id AS id,MIN(title) AS title,MIN(family) AS family,MIN(level) AS level,
@@ -1240,8 +1314,11 @@ def _query_groups(db, statement, params, unfiltered, limit, offset, result):
                     ORDER BY g.priority DESC,s.log_count DESC,s.group_id ASC LIMIT ? OFFSET ?""", (limit, offset)).fetchall()
     else:
         rows = db.execute(sql, params + [limit, offset]).fetchall()
+    motors = _group_motors(db, rows, unfiltered)
     def map_group(row):
         value = dict(row)
+        if row['id'] in motors:
+            value['motorSummary'] = motors[row['id']]
         key_clause = ' FROM (SELECT DISTINCT class_key FROM kl_definitions d WHERE group_id=? AND EXISTS(SELECT 1 FROM kl_messages m WHERE m.definition_id=d.id))'
         count, size = db.execute('SELECT COUNT(*),COALESCE(SUM(LENGTH(CAST(class_key AS BLOB))),0)' + key_clause, (row['id'],)).fetchone()
         value['classKeyCount'] = count
@@ -1453,6 +1530,7 @@ def message_record(row):
         value.update({key: metadata[key] for key in MESSAGE_METADATA_FIELDS if key in metadata})
     if row["source_family"] != row["family"]:
         value["sourceFamily"] = row["source_family"]
+    mark_unavailable(value)
     return value
 
 

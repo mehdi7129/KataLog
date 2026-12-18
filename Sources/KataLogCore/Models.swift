@@ -88,6 +88,7 @@ public struct FlightLog: Codable, Identifiable, Sendable {
     public var topicDetails: [TopicDetail]? = nil
     public var parameters: [String: String]? = nil
     public var parameterChanges: [ParameterChange]? = nil
+    public var motorDiagnostics: MotorDiagnostics? = nil
     public var events: [PX4Event]? = nil
     public var eventDictionary: JSONValue? = nil
     public var eventCoverage: [JSONValue]? = nil
@@ -143,8 +144,9 @@ public struct LogMessage: Codable, Identifiable, Sendable {
     public var rawTimestamp: JSONValue? = nil
     public var rawLogLevel: JSONValue? = nil
     public var sourceIndex: Int? = nil
+    public var motor: MotorReference? = nil
     enum CodingKeys: String, CodingKey {
-        case id, timestampSeconds, level, text, family, sourceFamily, groupKey, title, position, isMasked, source, tag, rawTimestamp, rawLogLevel, sourceIndex
+        case id, timestampSeconds, level, text, family, sourceFamily, groupKey, title, position, isMasked, source, tag, rawTimestamp, rawLogLevel, sourceIndex, motor
         case alertFlag = "isAlert"
     }
     /// Same whitespace normalization as the importer; independent of automatic family rules.

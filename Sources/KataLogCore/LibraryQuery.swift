@@ -164,6 +164,7 @@ public struct LibraryGroup: Codable, Identifiable, Sendable {
     public var classKeys: [String]? = nil
     public var classKeyCount: Int? = nil
     public var classKeysComplete: Bool? = nil
+    public var motorSummary: MotorGroupSummary? = nil
 }
 
 public struct LibraryGroupPage: Codable, Sendable, LibraryPageContract {

@@ -8,6 +8,7 @@ https://docs.px4.io/main/en/msg_docs/SensorGps
 from bisect import bisect_left
 import math
 import numpy as np
+from motor_references import enrich_motors
 
 PREVIEW_POINTS = 256
 DETAIL_POINTS = 4096
@@ -230,7 +231,7 @@ def position_messages(messages, track):
             message['position'] = point.copy()
 
 
-def enrich(log, ulog, detailed=False, dictionary_path=None, track_sink=None):
+def enrich(log, ulog, detailed=False, dictionary_path=None, track_sink=None, motor_parameters=None):
     start = ulog.start_timestamp / 1e6
     end = start + log['durationSeconds']
     track = extract_track(ulog.data_list, start, end)
@@ -244,6 +245,7 @@ def enrich(log, ulog, detailed=False, dictionary_path=None, track_sink=None):
     # Global-map alerts use exact nearby samples, even when the displayed
     # trajectory is only a preview. Parameters and topic details remain lazy.
     position_messages(log['messages'], track)
+    enrich_motors(log, ulog, detailed=detailed, parameter_history=motor_parameters)
     if not detailed:
         return
     log['topicDetails'] = [dict(name=d.name, instance=d.multi_id,
