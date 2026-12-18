@@ -180,6 +180,7 @@ public struct GCSTransfer: Codable, Identifiable, Sendable {
         if incoming == .http || incoming == .direct { completedBytes = min(max(0, size), max(completedBytes, max(0, bytes))) }
     }
     public var filename: String { (remotePath as NSString).lastPathComponent }
+    public var localFilename: String { localPath.map { ($0 as NSString).lastPathComponent } ?? filename }
     public init(droneUUID: String, remotePath: String, size: Int64, host: String, destination: String) {
         self.droneUUID = droneUUID; self.remotePath = remotePath; self.size = size
         self.host = host; self.destination = destination

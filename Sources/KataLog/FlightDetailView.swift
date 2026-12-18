@@ -697,7 +697,7 @@ struct FlightDetailView: View {
         guard !isExporting, !store.isExporting else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [html ? .html : .json]
-        panel.nameFieldStringValue = "KataLog-\((log.fileName as NSString).deletingPathExtension).\(html ? "html" : "json")"
+        panel.nameFieldStringValue = FlightExportMetadata(log).filename(html: html)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var selection = FleetSnapshot.empty
         selection.logs = [log]

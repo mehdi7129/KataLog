@@ -404,7 +404,7 @@ final class USBCollectionStore: ObservableObject {
                     queue[index].state = "complete"
                     queue[index].analysisPending = false
                 }
-                message = "\(job.log.filename) récupéré et vérifié."
+                message = "\(queue[index].localFilename) récupéré et vérifié."
             } catch {
                 queue[index].state = Task.isCancelled ? "interrupted" : "failed"
                 queue[index].error = error.localizedDescription; errorMessage = error.localizedDescription

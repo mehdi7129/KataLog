@@ -14,9 +14,10 @@ un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et ra
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
-Cette branche ajoute la [reprise des grands logs](#reprendre-un-grand-log),
-la possibilité de [vider la file de téléchargement](#vider-la-file-de-téléchargement)
-et l’affichage des [noms donnés aux Aqua en collecte](docs/STOCK-IDENTITY.md) sur la carte.
+Cette branche ajoute la [reprise des grands logs](#reprendre-un-grand-log)
+et la possibilité de [vider la file de téléchargement](#vider-la-file-de-téléchargement).
+Les [alias des drones](docs/STOCK-IDENTITY.md) apparaissent sur la carte et
+dans le [nom des nouvelles copies](#retrouver-un-log-dans-le-finder).
 Ces fonctions seront disponibles à partir de la **0.10.0**.
 
 ## Installer
@@ -24,7 +25,7 @@ Ces fonctions seront disponibles à partir de la **0.10.0**.
 | Version | Mac compatible | Disponibilité |
 | --- | --- | --- |
 | 0.9.0 · build 28 | Apple Silicon ou Intel, macOS 15 ou ultérieur | [Version stable](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
-| 0.10.0 · build 30 | Apple Silicon, macOS 27.x uniquement | En préparation sur cette branche |
+| 0.10.0 · build 32 | Apple Silicon, macOS 27.x uniquement | En préparation sur cette branche |
 
 Dans les [téléchargements de la version stable](https://github.com/mehdi7129/KataLog/releases/latest),
 choisissez le DMG **arm64** pour Apple Silicon ou **x86_64** pour Intel.
@@ -61,6 +62,23 @@ par drone. Le protocole Drotek historique utilise MQTT et HTTP sur un réseau
 local de confiance. Si la GCS ou la passerelle prend en charge TLS, activez
 **Exiger une GCS authentifiée**, choisissez son autorité de certification et
 renseignez son nom et ses ports. KataLog vérifie le certificat pour MQTT et HTTPS.
+
+#### Retrouver un log dans le Finder
+
+Donnez un alias au drone avec **Identifier**. Si le drone est reconnu et que le
+GPS fournit une heure fiable, la copie prend un nom comme
+`AQUA_2__2024-02-29__23_59_59.ulg`. Le nom indique le début de
+l’enregistrement en UTC, comme la fiche détaillée. La liste **Historique**
+et le Finder affichent le même instant dans le fuseau du Mac, parfois le lendemain.
+
+Dans **Voir les logs**, le nom de la carte reste visible au-dessus du nom
+sur ce Mac. Changer l’alias s’applique aux prochains téléchargements et laisse
+les copies précédentes en place. [Cas sans GPS ou sans alias](docs/GCS-COLLECTION.md#nom-et-date-des-copies).
+
+Pour un ancien log, ouvrez sa fiche dans **Historique**, puis choisissez
+**Exporter ce log**. Les exports JSON et HTML proposent le même nom avec
+l’alias actuel et la date du vol. Le JSON conserve le nom du fichier source
+et l’heure à laquelle vous avez produit le rapport.
 
 #### Reprendre un grand log
 

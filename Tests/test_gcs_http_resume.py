@@ -313,12 +313,7 @@ class HTTPResumeTests(unittest.TestCase):
     def test_final_commit_recovery_takes_over_from_http_journal(self):
         with Simulator() as sim, tempfile.TemporaryDirectory() as directory:
             sim.http_writer = lambda handler: self.respond(handler, etag=self.etag)
-            replace = gcs.os.replace
-            def fail_manifest(source, destination):
-                if str(destination).endswith(".katalog.json"):
-                    raise OSError("manifest promotion interrupted")
-                return replace(source, destination)
-            with patch.object(gcs.os, "replace", fail_manifest):
+            with patch.object(gcs, "publish_manifest", side_effect=OSError("manifest promotion interrupted")):
                 with self.assertRaises(OSError):
                     self.collect(sim, directory)
             target, journal = self.paths(directory)

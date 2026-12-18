@@ -481,7 +481,7 @@ struct FlightAnalysisView: View {
     private func chooseExport(html: Bool) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [html ? .html : .json]
-        panel.nameFieldStringValue = "KataLog-releve.\(html ? "html" : "json")"
+        panel.nameFieldStringValue = FlightExportMetadata(log).filename(html: html, telemetry: true)
         panel.message = "Ce relevé conserve les points affichés et leur provenance. Les séries peuvent être réduites ; les échantillons originaux restent dans le fichier ULog."
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         exportError = nil; exportNotice = nil

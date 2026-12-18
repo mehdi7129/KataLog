@@ -1,6 +1,6 @@
 # Distribution macOS hors App Store
 
-La candidate **0.10.0, build 30** cible exclusivement **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué et le flux Sparkle stable est
+La candidate **0.10.0, build 32** cible exclusivement **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué et le flux Sparkle stable est
 `updates/stable/appcast.xml`. GitHub conserve les versions Intel historiques.
 
 La version **0.9.0, build 28** est publiée le **14 novembre 2026**, après
@@ -178,7 +178,7 @@ done
 
 Le runner GitHub hébergé est `xcode-27`. Chaque job macOS vérifie l’architecture native, l’absence de Rosetta et la majeure mesurée. La promotion exige des empreintes d’instance distinctes, y compris lorsque les versions mineures sont identiques. [Annonce du runner GitHub](https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/).
 
-Vérifier le fichier XML définitif avec `python3 tools/update-feed.py verify-platform --feed "$FEED_LOCAL" --build 30`. L’entrée du build 30 doit fixer `hardwareRequirements=arm64`, `minimumSystemVersion=27.0` et `maximumSystemVersion=28a0`. Le comparateur de Sparkle 2.10.0 classe cette borne juste avant la version numérique 28 et au-dessus des versions numériques 27.x. Une modification de l’XML impose de signer et vérifier à nouveau le flux.
+Vérifier le fichier XML définitif avec `python3 tools/update-feed.py verify-platform --feed "$FEED_LOCAL" --build 32`. L’entrée du build 32 doit fixer `hardwareRequirements=arm64`, `minimumSystemVersion=27.0` et `maximumSystemVersion=28a0`. Le comparateur de Sparkle 2.10.0 classe cette borne juste avant la version numérique 28 et au-dessus des versions numériques 27.x. Une modification de l’XML impose de signer et vérifier à nouveau le flux.
 
 Essayer la mise à jour Sparkle réelle depuis une copie arm64 de 0.9.0 build
 28 dans une session de test avec une bibliothèque synthétique. Servir le feed

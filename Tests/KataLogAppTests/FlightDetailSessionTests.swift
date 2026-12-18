@@ -17,6 +17,65 @@ final class FlightDetailSessionTests: XCTestCase {
         XCTAssertFalse(session.isLoading)
     }
 
+    func testSingleFlightFilesUseHistoryAliasAndGPSStartWithoutChangingSourceMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("katalog-flight-export-\(UUID())")
+        let library = LibraryStore(storageDirectory: root)
+        defer { library.prepareForTermination(); try? FileManager.default.removeItem(at: root) }
+        let expected = Date(timeIntervalSince1970: 1_709_251_199)
+        for (alias, source) in [("AQUA_2", "23_59_58.ulg"), ("AQUA_3", "log002.ulg")] {
+            var entry = try log(alias)
+            entry.stockNumber = alias
+            entry.fileName = source
+            entry.date = "2024-02-29T23:59:59Z"
+            var selection = FleetSnapshot.empty
+            selection.logs = [entry]
+            selection.generatedAt = "2025-01-02T03:04:05Z"
+            let metadata = FlightExportMetadata(entry)
+            XCTAssertEqual(metadata.recordedAt, expected)
+            for html in [false, true] {
+                let filename = metadata.filename(html: html)
+                XCTAssertEqual(filename, alias + "__2024-02-29__23_59_59." + (html ? "html" : "json"))
+                let target = root.appendingPathComponent(filename)
+                try await library.export(to: target, html: html, selection: selection)
+                let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
+                XCTAssertEqual(attributes[.creationDate] as? Date, expected)
+                XCTAssertEqual(attributes[.modificationDate] as? Date, expected)
+                XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+                if html {
+                    XCTAssertTrue(try String(contentsOf: target, encoding: .utf8).contains(alias))
+                } else {
+                    let saved = try JSONDecoder().decode(FleetSnapshot.self, from: Data(contentsOf: target))
+                    XCTAssertEqual(saved.logs.first?.stockNumber, alias)
+                    XCTAssertEqual(saved.logs.first?.fileName, source)
+                    XCTAssertEqual(saved.logs.first?.date, entry.date)
+                    XCTAssertEqual(saved.generatedAt, selection.generatedAt)
+                }
+            }
+        }
+    }
+
+    func testFlightExportNeverDuplicatesAnAliasOrInventsAClock() throws {
+        var entry = try log("test")
+        entry.stockNumber = "AQUA_2"
+        entry.fileName = "AQUA_2__2024-02-29__23_59_59.ulg"
+        entry.date = "2024-03-01T03:59:59+04:00"
+        XCTAssertEqual(FlightExportMetadata(entry).filename(html: false), "AQUA_2__2024-02-29__23_59_59.json")
+        entry.stockNumber = "AQUA_3"
+        XCTAssertEqual(FlightExportMetadata(entry).filename(html: true, telemetry: true), "AQUA_3__2024-02-29__23_59_59__releve.html")
+        entry.dateSource = "path"
+        entry.date = "2024-02-29T23:59:59"
+        XCTAssertNil(FlightExportMetadata(entry).recordedAt)
+        XCTAssertEqual(FlightExportMetadata(entry).filename(html: false), "AQUA_3__2024-02-29__23_59_59.json")
+        entry.dateSource = "unknown"
+        entry.date = ""
+        entry.fileName = "log009.ulg"
+        entry.stockNumber = "../Été: 01"
+        XCTAssertEqual(FlightExportMetadata(entry).filename(html: false), "_Été_ 01__log009.json")
+        entry.stockNumber = nil
+        XCTAssertEqual(FlightExportMetadata(entry).filename(html: false), "KataLog-log009.json")
+        XCTAssertNil(FlightExportMetadata(entry).recordedAt)
+    }
+
     func testTwoWindowsLoadIndependentlyAndClosingOneDoesNotCancelTheOther() async throws {
         var pending: CheckedContinuation<FlightLog, Error>?
         let first = FlightDetailSession(log: try log("first")) { _ in

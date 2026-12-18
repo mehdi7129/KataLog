@@ -19,6 +19,11 @@ Chaque demande conserve l’identité du contrôleur, le log, sa taille et sa da
 le dossier et le client au moment de l’ajout. Un autre contrôleur sur le même port
 ou avec le même system ID MAVLink ne peut pas satisfaire cette demande.
 
+La [règle de nommage des copies](GCS-COLLECTION.md#nom-et-date-des-copies)
+s’applique aussi en USB lorsque le log permet de retrouver l’alias du drone.
+KataLog privilégie l’heure GPS puis l’heure UTC valide de l’inventaire MAVLink.
+Sans alias, le nom technique USB est conservé.
+
 ## Plusieurs appareils
 
 Avec un seul câble, **Pause après ce fichier** laisse finir la copie active.

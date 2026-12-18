@@ -108,6 +108,7 @@
 		C95D637CF952A96D6CD0907C /* ScopeEditor06.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A22EB2F4DB6766C557625E5 /* ScopeEditor06.swift */; };
 		CA5280482EA82FEC2B0460D6 /* telemetry_extractor.py in Resources */ = {isa = PBXBuildFile; fileRef = 34AD89AA23F72FC6283E90E9 /* telemetry_extractor.py */; };
 		CB71A87047390D93774FA67F /* UpdateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7857E2633A19111A82DF1360 /* UpdateStore.swift */; };
+		CE9418E784D0D1B5A2F4F15A /* collection_naming.py in Resources */ = {isa = PBXBuildFile; fileRef = BED5F05434F691C7CB8DE9BB /* collection_naming.py */; };
 		D183C8F7F34B7FB41211C089 /* LogComparisonStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 626AB5F4F103E514F29E2E7F /* LogComparisonStore.swift */; };
 		D239355F95D69EC834380D99 /* FlightSheet06.swift in Sources */ = {isa = PBXBuildFile; fileRef = C823AC8E27FE792570BB618A /* FlightSheet06.swift */; };
 		D3A4FC0103B350AEC902C4B6 /* LibraryQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = E16084A02D7AC8C706706D48 /* LibraryQuery.swift */; };
@@ -118,6 +119,7 @@
 		E0171A9EE311264A85A19C0E /* ReportStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = B026F80BFABB5D3B2AE6107F /* ReportStyle.swift */; };
 		E05CC86685E9C9432B51D1A9 /* ProcessLifetime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B80F2C01F1D2B5D5CB596859 /* ProcessLifetime.swift */; };
 		E0C026A3A1A1B6D54E6AC3A3 /* EventBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 381DCE4D44FBD73F1B09DC01 /* EventBrowserView.swift */; };
+		E3B4EE72F4303429AEBAA382 /* FlightExportMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBBE7C396B6C1FD79354B5B8 /* FlightExportMetadata.swift */; };
 		E74F447128F666DE6B29CB5D /* GCSCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA713F204AA86A1025CDA21F /* GCSCollectionView.swift */; };
 		EA5556CA10BD284FEA285397 /* FleetMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F4A48F7FF34BF817A29A662 /* FleetMapView.swift */; };
 		EBF73258F86F97774D49F830 /* AnalysisRevisionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04D50D0B4BE0AF590382E3B /* AnalysisRevisionsView.swift */; };
@@ -229,12 +231,14 @@
 		BCADBDDED3E8B111B6BC64D7 /* LibraryFavoritesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryFavoritesView.swift; sourceTree = "<group>"; };
 		BD3E883DBD573A4915EAB398 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		BE95C4D29AE5477B63160E3E /* WorkspaceDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceDesign.swift; sourceTree = "<group>"; };
+		BED5F05434F691C7CB8DE9BB /* collection_naming.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = collection_naming.py; sourceTree = "<group>"; };
 		C3231E8CAB4E8B448FE112E3 /* ReportRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportRenderer.swift; sourceTree = "<group>"; };
 		C5EB0EE7CFDB8B5DE1DDBE53 /* LibraryHelpViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryHelpViews.swift; sourceTree = "<group>"; };
 		C74266DAF12C4F2AD4BB3977 /* usb_collect.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = usb_collect.py; sourceTree = "<group>"; };
 		C823AC8E27FE792570BB618A /* FlightSheet06.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightSheet06.swift; sourceTree = "<group>"; };
 		C8943D03DDFCE176BECC37E9 /* analysis_revisions.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = analysis_revisions.py; sourceTree = "<group>"; };
 		CA3768D8DAE5602B32723F6D /* gcs_collect.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = gcs_collect.py; sourceTree = "<group>"; };
+		CBBE7C396B6C1FD79354B5B8 /* FlightExportMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlightExportMetadata.swift; sourceTree = "<group>"; };
 		D04D50D0B4BE0AF590382E3B /* AnalysisRevisionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalysisRevisionsView.swift; sourceTree = "<group>"; };
 		D2C120A7ADD1771A31CA7DFE /* ImportOptions06.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportOptions06.swift; sourceTree = "<group>"; };
 		D4525252C66D61A2A7C104C2 /* local_files.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = local_files.py; sourceTree = "<group>"; };
@@ -362,6 +366,7 @@
 				6FD04F510482B3719AD7CD79 /* EngineOperations.swift */,
 				AD541BCB131D49CF40F668A0 /* EngineRuntimeResolver.swift */,
 				6C74BC6513FA9237CC8CF2AA /* EventDictionaryService.swift */,
+				CBBE7C396B6C1FD79354B5B8 /* FlightExportMetadata.swift */,
 				E9BF98186288FB77D7CDC93D /* GCSModels.swift */,
 				1263800F19D2CD42409464DF /* GCSProcessService.swift */,
 				509DD61E32EADEC4B75D6E54 /* GCSQueueRepository.swift */,
@@ -399,6 +404,7 @@
 				399CFB9D8AF75103821FF23E /* analyzer_cli.py */,
 				EC603D8E7A8E0DD113C174BB /* analyzer.py */,
 				024DFD3EE2076649CC49E2C8 /* backup_history.py */,
+				BED5F05434F691C7CB8DE9BB /* collection_naming.py */,
 				4788E90D9FA8547F19241078 /* flight_data.py */,
 				CA3768D8DAE5602B32723F6D /* gcs_collect.py */,
 				E3945CD5377CC9C246B33A26 /* gcs_direct.py */,
@@ -528,6 +534,7 @@
 				1138F55D7398D96D8093D951 /* analyzer.py in Resources */,
 				DA1C3A973F4767EC98049B89 /* analyzer_cli.py in Resources */,
 				C1525E32F189E0040661953D /* backup_history.py in Resources */,
+				CE9418E784D0D1B5A2F4F15A /* collection_naming.py in Resources */,
 				0F0CC77AF5A17C689B4646C3 /* flight_data.py in Resources */,
 				4DE75377E0595A1F4D9CAF16 /* gcs_collect.py in Resources */,
 				20DCCC6EE18BF4AC7C66925E /* gcs_direct.py in Resources */,
@@ -588,6 +595,7 @@
 				4886455A754F4290297CBE4A /* EngineOperations.swift in Sources */,
 				3ED9370C71C3E4285F21B031 /* EngineRuntimeResolver.swift in Sources */,
 				939E976794446F159D4DB445 /* EventDictionaryService.swift in Sources */,
+				E3B4EE72F4303429AEBAA382 /* FlightExportMetadata.swift in Sources */,
 				6EF20646AD4817137B1BC471 /* GCSModels.swift in Sources */,
 				2B111F3CA61E9B43BCEA891B /* GCSProcessService.swift in Sources */,
 				6F05FE6129C7D6A5FBA722D4 /* GCSQueueRepository.swift in Sources */,
@@ -845,7 +853,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 30;
+				CURRENT_PROJECT_VERSION = 32;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;
@@ -884,7 +892,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 30;
+				CURRENT_PROJECT_VERSION = 32;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;

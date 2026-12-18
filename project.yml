@@ -36,7 +36,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mehdiguiard.katalog
         MARKETING_VERSION: 0.10.0
-        CURRENT_PROJECT_VERSION: 30
+        CURRENT_PROJECT_VERSION: 32
         ARCHS: arm64
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: KataLog

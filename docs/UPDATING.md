@@ -19,7 +19,7 @@ review indépendante.
 
 ## Passage à 0.10.0
 
-La version **0.10.0 (build 30)** cible exclusivement macOS 27.x sur Apple Silicon. Sparkle vérifie les bornes de version du système avant de proposer la mise à jour. Le DMG est réservé à cette même cible. La 0.9.0 reste disponible pour les systèmes précédents et Intel.
+La version **0.10.0 (build 32)** cible exclusivement macOS 27.x sur Apple Silicon. Sparkle vérifie les bornes de version du système avant de proposer la mise à jour. Le DMG est réservé à cette même cible. La 0.9.0 reste disponible pour les systèmes précédents et Intel.
 
 Les imports collectés vérifient le SHA avant l’écriture en bibliothèque. Une
 sauvegarde complète conserve les copies vérifiées GCS et USB qui attendent

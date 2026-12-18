@@ -545,7 +545,7 @@ struct GCSCollectionView: View {
                     Text(library.annotations.displayName(forGCSUUID: drone.uuid))
                         .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let transfer {
-                        Text("\(transfer.filename) · \(transfer.state == "downloading" ? phaseLabel(transfer.phase) : stateLabel(transfer.state))")
+                        Text("\(transfer.localFilename) · \(transfer.state == "downloading" ? phaseLabel(transfer.phase) : stateLabel(transfer.state))")
                             .font(.system(size: 10)).foregroundStyle(stateColor(transfer.state)).lineLimit(2)
                     } else {
                         Text("Firmware \(drone.firmware.isEmpty ? "inconnu" : drone.firmware)")
@@ -722,6 +722,11 @@ struct GCSCollectionView: View {
                     .lineLimit(1).truncationMode(.middle).help(file.path)
                 Text(file.dateFolder).font(.system(size: 10)).foregroundStyle(palette.secondary)
                     .lineLimit(1).truncationMode(.middle)
+                if file.isDownloaded, let local = file.localPath, (local as NSString).lastPathComponent != file.filename {
+                    Text("Sur ce Mac · \((local as NSString).lastPathComponent)")
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.secondary)
+                        .lineLimit(1).truncationMode(.middle).help(local)
+                }
                 if let transfer, !file.isDownloaded {
                     Text(transfer.state == "downloading" ? phaseLabel(transfer.phase) : stateLabel(transfer.state))
                         .font(.system(size: 10)).foregroundStyle(stateColor(transfer.state))
@@ -865,7 +870,7 @@ struct GCSCollectionView: View {
             Image(systemName: transferSymbol(transfer.state))
                 .font(.system(size: 17)).foregroundStyle(stateColor(transfer.state))
             VStack(alignment: .leading, spacing: 5) {
-                Text(transfer.filename).font(.system(size: 12, weight: .medium, design: .monospaced))
+                Text(transfer.localFilename).font(.system(size: 12, weight: .medium, design: .monospaced))
                 Text(library.annotations.displayName(forGCSUUID: transfer.droneUUID)).font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.secondary)
                 if transfer.attemptCount > 1 {
                     Text("Tentative \(transfer.attemptCount)").font(.system(size: 10)).foregroundStyle(palette.secondary)

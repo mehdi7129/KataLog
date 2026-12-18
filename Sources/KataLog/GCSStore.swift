@@ -2069,8 +2069,8 @@ final class GCSStore: ObservableObject {
                 rememberInventory(items, uuid: verified.droneUUID, host: verified.host, destination: verified.destination)
             }
         }
-        statusMessage = analyzed ? "\(job.filename) récupéré et analysé" : "\(job.filename) récupéré"
-        if !analyzed, let note = job.error { statusMessage = "\(job.filename) · \(note)" }
+        statusMessage = analyzed ? "\(job.localFilename) récupéré et analysé" : "\(job.localFilename) récupéré"
+        if !analyzed, let note = job.error { statusMessage = "\(job.localFilename) · \(note)" }
     }
 
     func chooseDownloadDirectory() {

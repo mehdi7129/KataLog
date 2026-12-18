@@ -94,6 +94,35 @@ de 8 Kio/s pour Drone → GCS, puis 64 Kio/s pour GCS → Mac. Les publications
 répétées et les données de protocole ne prolongent pas ce délai. Son expiration
 ne prouve aucun arrêt distant. Les travaux actifs restaurés deviennent interrompus.
 
+## Nom et date des copies
+
+La collecte via GCS ou en direct conserve les dossiers d’origine. Une fois
+le transfert vérifié, KataLog utilise l’alias local et l’heure de début de
+l’Historique. Ainsi, deux drones enregistrant à la même seconde donnent
+`AQUA_2__2024-02-29__23_59_59.ulg` et `AQUA_3__2024-02-29__23_59_59.ulg`.
+
+- KataLog recherche une heure GPS cohérente, même si l’analyse automatique
+  est désactivée. Le calcul tient compte du délai avant le premier
+  point GPS. Le nom et la fiche détaillée utilisent l’UTC. Sur APFS, les dates
+  de création et de modification reprennent cet instant pour un enregistrement
+  antérieur à la collecte. Le Finder et la liste **Historique** l’affichent
+  dans le fuseau du Mac.
+- Au-delà de 1 Gio, la copie reste hors de l’Historique. Pour la dater, le moteur
+  lit les enregistrements en continu et conserve au plus 64 Mio de données utiles
+  à l’identification et à l’horloge. Si cette limite est atteinte ou si le log
+  comporte des sections ajoutées, la copie vérifiée reste disponible.
+- Sans heure GPS exploitable, la date et l’heure du chemin
+  de la carte servent au nom si elles sont lisibles. Le fuseau reste inconnu
+  et la date du Finder reste celle de la copie. À défaut de date, l’alias
+  précède le nom source. Sans alias attribuable, le nom source est conservé.
+- Le fichier voisin `.katalog.json` distingue l’heure de collecte (`collectedAt`)
+  de celle de l’enregistrement, quand elle est connue (`recordedAt` et
+  `recordedAtSource`). Le chemin distant reste la référence pour la reprise.
+  Conservez ce manifeste avec la copie pour que KataLog puisse la revérifier
+  même après un changement d’alias.
+- Un nom déjà occupé reçoit un suffixe distinctif. Les copies vérifiées
+  existantes gardent leur nom et leurs dates. Aucun fichier du drone n’est renommé.
+
 ## Enregistrement en cours
 
 KataLog compare la taille du log avant et après le transfert. Une taille plus
@@ -103,8 +132,9 @@ d’essai réseau. Si le log grandit encore, le contrôle se répète. Un fichie
 absent ou plus petit demande une actualisation de l’inventaire.
 
 Si une première version plus courte est déjà présente avec un manifeste et
-un SHA-256 valides, la nouvelle copie porte sa taille entre parenthèses à
-côté du fichier initial. Un fichier sans preuve valide reste protégé.
+un SHA-256 valides, KataLog conserve les deux copies. Sans alias, la taille
+entre parenthèses distingue la nouvelle version du fichier initial.
+Un fichier sans preuve valide reste protégé.
 
 ## Téléchargement direct des logs PX4
 

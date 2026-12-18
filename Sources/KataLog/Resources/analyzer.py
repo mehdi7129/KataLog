@@ -266,7 +266,9 @@ def card_context(path, root):
 
 
 def path_date(path):
-    match = re.search(r"(\d{4}-\d{2}-\d{2})[/\\](\d{2})_(\d{2})_(\d{2})(?:[^/\\]*)\.ulg$", str(path), re.I)
+    match = re.search(r"__(\d{4}-\d{2}-\d{2})__(\d{2})_(\d{2})_(\d{2})(?:__[a-f0-9]{12})?\.ulg$", Path(path).name, re.I)
+    if not match:
+        match = re.search(r"(\d{4}-\d{2}-\d{2})[/\\](\d{2})_(\d{2})_(\d{2})(?:[^/\\]*)\.ulg$", str(path), re.I)
     if match:
         try:
             # Filename dates do not supply a timezone. Do not invent UTC.

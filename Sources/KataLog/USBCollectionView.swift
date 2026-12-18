@@ -94,7 +94,7 @@ private struct USBTransferRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(job.log.filename).font(.callout)
+                Text(job.localFilename).font(.callout).lineLimit(1).truncationMode(.middle).help(job.localFilename)
                 Spacer()
                 Text(status(job)).font(.caption).foregroundStyle(.secondary)
             }

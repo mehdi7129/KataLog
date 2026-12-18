@@ -537,9 +537,9 @@ class SimulatorTests(unittest.TestCase):
                 self.assertEqual(record["source"]["uuid"], event["uuid"])
 
     def test_manifest_commit_failure_recovers_without_another_transfer(self):
-        for failure in (OSError(errno.EIO, "manifest rename failed"), gcs.Cancelled("commit interrupted")):
+        for failure in (OSError(errno.EIO, "manifest publication failed"), gcs.Cancelled("commit interrupted")):
             with self.subTest(failure=type(failure).__name__), Simulator() as sim, tempfile.TemporaryDirectory() as directory:
-                with patch.object(gcs.os, "replace", side_effect=failure), self.assertRaises(type(failure)):
+                with patch.object(gcs, "publish_manifest", side_effect=failure), self.assertRaises(type(failure)):
                     self.collect(sim, directory)
                 target = Path(directory).resolve() / UUID / "2026-09-01/12_00_00.ulg"
                 pending = target.with_name(target.name + ".katalog.pending.json")
@@ -579,7 +579,7 @@ class SimulatorTests(unittest.TestCase):
 
     def test_recovery_preserves_manual_replacement_even_when_bytes_match(self):
         with Simulator() as sim, tempfile.TemporaryDirectory() as directory:
-            with patch.object(gcs.os, "replace", side_effect=OSError(errno.EIO, "manifest rename failed")), self.assertRaises(OSError):
+            with patch.object(gcs, "publish_manifest", side_effect=OSError(errno.EIO, "manifest publication failed")), self.assertRaises(OSError):
                 self.collect(sim, directory)
             target = Path(directory).resolve() / UUID / "2026-09-01/12_00_00.ulg"
             pending = target.with_name(target.name + ".katalog.pending.json")

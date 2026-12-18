@@ -27,6 +27,7 @@ import stat
 import struct
 import sys
 import time
+import unicodedata
 from urllib.parse import quote
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -606,12 +607,13 @@ def inventory(host, port, identity, destination=None, report=None):
     result.sort(key=lambda item: item["path"])
     if destination is not None:
         last_report = 0
+        named = {}
         for index, item in enumerate(result):
             target = local_target(destination, identity, item["path"], create=False)
             source = {"uuid": identity, "path": item["path"], "size": item["size"]}
             if peer := TLS_PEER.get():
                 source["tlsPeer"] = peer.proof
-            target = target_for_revision(target, source)
+            target = receipt_target(target_for_revision(target, source), source, named)
             record = cache_record(target, source)
             item["isDownloaded"] = record is not None
             if record is not None:
@@ -721,6 +723,8 @@ def cache_record(target, source):
         # move between networks/ports; its original address remains provenance.
         if not record_matches_source(record, source):
             return None
+        if 'localFilename' in record and record['localFilename'] != unicodedata.normalize('NFC', target.name):
+            return None
         if hash_file(target) != record["sha256"]:
             return None
         return record
@@ -736,6 +740,97 @@ def record_matches_source(record, source):
             and all(record["source"].get(key) == source.get(key) for key in ("uuid", "path", "size"))
             and isinstance(record.get("sha256"), str)
             and re.fullmatch(r"[a-f0-9]{64}", record["sha256"]) is not None)
+
+
+def receipt_target(target, source, directories=None):
+    """Resolve named copies by their original source, independently of today's alias.
+
+    One directory pass per inventory. Names in JSON never supply paths here.
+    A lookup is only a hint: cache_record still verifies the entire local ULog.
+    """
+    if target.exists() or not target.parent.is_dir():
+        return target
+    if directories is None:
+        directories = {}
+    if target.parent not in directories:
+        entries = directories[target.parent] = {}
+        suffix = '.ulg.katalog.json'
+        for item in target.parent.iterdir():
+            if '__' not in item.name or not item.name.endswith(suffix) or item.is_symlink() or not item.is_file():
+                continue
+            try:
+                receipt = read_local_manifest(item)
+            except CloudFileUnavailable as error:
+                # A missing proof must not trigger a second download, but
+                # other copies with a readable receipt are still verifiable.
+                entries[None] = error
+                continue
+            except (OSError, ValueError, RecursionError, CollectionError):
+                continue
+            path = item.with_name(item.name.removesuffix('.katalog.json'))
+            if not isinstance(receipt, dict) or receipt.get('localFilename') != unicodedata.normalize('NFC', path.name):
+                continue
+            origin = receipt.get('source')
+            if (not isinstance(origin, dict) or not isinstance(origin.get('path'), str)
+                    or type(origin.get('size')) is not int or origin.get('uuid') != source['uuid']
+                    or origin.get('tlsPeer') != source.get('tlsPeer')):
+                continue
+            entries[(origin['path'], origin['size'])] = path
+    entries = directories[target.parent]
+    found = entries.get((source['path'], source['size']))
+    if found is None:
+        if None in entries:
+            raise entries[None]
+        return target
+    if found.is_symlink():
+        raise CollectionError("Le fichier de collecte ne peut pas être un lien symbolique.")
+    return found
+
+
+def publication_target(target, part, record, library, *, retained=None):
+    """Stamp only the private verified part, never a user file or cache hit."""
+    if library is None:
+        if retained and retained != target:
+            record['localFilename'] = unicodedata.normalize('NFC', retained.name)
+        return retained or target
+    import collection_naming
+    source = record['source']
+    def checked_file(stream):
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != source['size']
+                or info.st_dev != record['transaction']['device'] or info.st_ino != record['transaction']['inode']):
+            raise LocalResumeConflict("La copie a changé avant la finalisation ; fichiers conservés.")
+        return info
+
+    with local_reader(part) as stream:
+        before = checked_file(stream)
+        alias, stamp, origin = collection_naming.describe(stream, source, library, interrupt=CollectionError)
+    if stamp:
+        record.update(recordedAt=stamp, recordedAtSource=origin)
+    # pyulog closes its input. Recheck ownership and content metadata after
+    # the scan and timestamp only the same private, unmodified inode.
+    with local_reader(part) as stream:
+        info = checked_file(stream)
+        if (before.st_mtime_ns, before.st_ctime_ns) != (info.st_mtime_ns, info.st_ctime_ns):
+            raise LocalResumeConflict("La copie a changé pendant la lecture de l’horodatage ; fichiers conservés.")
+        if stamp.endswith('Z'):
+            from datetime import datetime
+            when = int(datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()) * 1_000_000_000
+            os.utime(stream.fileno(), ns=(info.st_atime_ns, when))
+            os.fsync(stream.fileno())
+    name = collection_naming.filename(target.name, alias, stamp)
+    published = retained or target.with_name(name)
+    if not retained and published != target:
+        # Distinct sessions can start within the same second. Never reuse the
+        # other receipt or overwrite even an unverified file with this label.
+        if os.path.lexists(published) or os.path.lexists(str(published) + '.katalog.json'):
+            key = f"{source['path']}\0{source['size']}".encode()
+            published = published.with_name(f"{published.stem}__{hashlib.sha256(key).hexdigest()[:12]}.ulg")
+        if os.path.lexists(published) or os.path.lexists(str(published) + '.katalog.json'):
+            raise LocalResumeConflict("Le nom de la copie est déjà utilisé ; fichiers conservés.")
+    if published != target:
+        record['localFilename'] = unicodedata.normalize('NFC', published.name)
+    return published
 
 
 def target_for_revision(target, source):
@@ -775,11 +870,17 @@ def sync_directory(path):
         os.close(descriptor)
 
 
+def publish_manifest(pending, manifest):
+    # As for the ULog, a concurrent file must never be replaced. Recovery
+    # handles a crash between these two operations by checking both receipts.
+    os.link(pending, manifest)
+    pending.unlink()
+
+
 def recover_pending_commit(target, source):
     """Complete only our own interrupted commit; never adopt an arbitrary ULog."""
     pending = target.with_name(target.name + ".katalog.pending.json")
-    manifest = target.with_name(target.name + ".katalog.json")
-    for path in (pending, target, manifest):
+    for path in (pending, target):
         require_local_data(path, missing_ok=True)
     if not pending.exists() and not pending.is_symlink():
         return
@@ -789,9 +890,21 @@ def recover_pending_commit(target, source):
         record = read_local_manifest(pending)
         if not record_matches_source(record, source):
             raise CollectionError("Une finalisation précédente ne correspond pas à ce log ; fichiers conservés.")
+        # Pending/resume journals and .part stay keyed by the remote basename
+        # even when the final name was selected from a GPS clock and an alias.
+        original = target
+        if 'localFilename' in record:
+            name = record['localFilename']
+            if (not isinstance(name, str) or not name.endswith('.ulg') or '__' not in name
+                    or name.startswith('.') or not name.isprintable() or any(c in name for c in '/\\:')):
+                raise CollectionError("Nom de finalisation invalide ; fichiers conservés.")
+            target = original.with_name(name)
+        manifest = target.with_name(target.name + ".katalog.json")
+        require_local_data(target, missing_ok=True)
+        require_local_data(manifest, missing_ok=True)
         transaction = record.get("transaction")
         if (not isinstance(transaction, dict) or not isinstance(transaction.get("part"), str)
-                or not re.fullmatch(re.escape(target.name) + r"\.[a-f0-9]{32}\.part", transaction["part"])
+                or not re.fullmatch(re.escape(original.name) + r"\.[a-f0-9]{32}\.part", transaction["part"])
                 or type(transaction.get("device")) is not int or type(transaction.get("inode")) is not int):
             raise CollectionError("Identité de finalisation invalide ; fichiers conservés.")
         part = target.with_name(transaction["part"])
@@ -805,7 +918,7 @@ def recover_pending_commit(target, source):
         if (not same_file_identity(candidate, transaction) or candidate.stat().st_size != source["size"]
                 or hash_file(candidate) != record["sha256"]):
             raise CollectionError("Le fichier ne correspond pas à la finalisation interrompue ; il est conservé.")
-        remove_committed_resume(target, record)
+        remove_committed_resume(original, record)
         if candidate == part:
             require_local_data(part)
             require_local_data(pending)
@@ -819,7 +932,7 @@ def recover_pending_commit(target, source):
             pending.unlink()
         else:
             require_local_data(pending)
-            os.replace(pending, manifest)
+            publish_manifest(pending, manifest)
         if same_file_identity(part, transaction):
             require_local_data(part)
             part.unlink()
@@ -1384,7 +1497,7 @@ def request_staging(host, port, identity, remote, expected):
     return staging
 
 
-def download(host, port, http_port, identity, remote, expected, destination, *, reserved_bytes=0, direct_ip=None):
+def download(host, port, http_port, identity, remote, expected, destination, *, reserved_bytes=0, direct_ip=None, naming_library=None):
     remote = remote_path(remote, file=True)
     expected = file_size(expected)
     if expected < 16:
@@ -1408,11 +1521,14 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         source["directIP"] = direct_ip
     target = target_for_revision(target, source)
     recover_pending_commit(target, source)
-    record = cache_record(target, source)
+    cached_target = receipt_target(target, source)
+    record = cache_record(cached_target, source)
     if record:
-        emit("downloaded", uuid=identity, path=remote, localPath=str(target), bytes=expected,
+        emit("downloaded", uuid=identity, path=remote, localPath=str(cached_target), bytes=expected,
              sha256=record["sha256"], cached=True)
         return
+    if cached_target != target:
+        raise CollectionError("Copie locale absente ou modifiée ; vérifiez le fichier et son manifeste.")
     if target.exists():
         raise CollectionError("Un fichier non vérifié existe déjà à la destination ; il est conservé.")
     resume = load_resume(target, source) or {}
@@ -1467,6 +1583,8 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         part_stat = require_local_data(part)
         transaction = {"part": part.name, "device": part_stat.st_dev, "inode": part_stat.st_ino}
         record["transaction"] = transaction
+        published = publication_target(target, part, record, naming_library)
+        manifest = published.with_name(published.name + ".katalog.json")
         # Only expose the recovery name after its complete contents are durable.
         # An interruption before publication leaves a private temporary file,
         # which cannot hide a valid resume or overwrite another proof.
@@ -1489,16 +1607,16 @@ def download(host, port, http_port, identity, remote, expected, destination, *, 
         # Hard link creation refuses to overwrite a concurrently created target.
         require_local_data(part)
         require_local_data(pending)
-        require_local_data(target, missing_ok=True)
+        require_local_data(published, missing_ok=True)
         require_local_data(manifest, missing_ok=True)
-        os.link(part, target)
+        os.link(part, published)
         sync_directory(target.parent)
         require_local_data(part)
         part.unlink()
         require_local_data(pending)
-        os.replace(pending, manifest)
+        publish_manifest(pending, manifest)
         sync_directory(target.parent)
-        emit("downloaded", uuid=identity, path=remote, localPath=str(target), bytes=expected,
+        emit("downloaded", uuid=identity, path=remote, localPath=str(published), bytes=expected,
              sha256=digest, cached=False)
     except CloudFileUnavailable:
         preserve_cloud_files = True
@@ -1595,6 +1713,7 @@ def main(argv=None):
         parser.add_argument("--direct-ip", help="Lecture MAVFTP directe sur l’IPv4 privée du drone, port TCP 5760.")
         parser.add_argument("--size", type=int)
         parser.add_argument("--destination")
+        parser.add_argument("--naming-library")
         parser.add_argument("--reserved-bytes", type=int, default=0)
         args = parser.parse_args(argv)
         host, port = valid_host(args.host), valid_port(args.port)
@@ -1615,7 +1734,7 @@ def main(argv=None):
                 if args.remote is None or args.size is None or not args.destination:
                     raise CollectionError("Le téléchargement exige --remote, --size et --destination.")
                 download(host, port, valid_port(args.http_port), identity, args.remote, args.size, args.destination,
-                         reserved_bytes=args.reserved_bytes, direct_ip=args.direct_ip)
+                         reserved_bytes=args.reserved_bytes, direct_ip=args.direct_ip, naming_library=args.naming_library)
         return 0
     except Cancelled as error:
         emit("error", message=str(error), cancelled=True, retryable=False, cancellationRemoteStopped=False)

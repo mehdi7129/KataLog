@@ -302,6 +302,12 @@ def collection_receipts(db, file_size=None):
     return receipts
 
 
+def matches_aqua_controller(controller, uuid):
+    """The full manufacturer encoding, never a filename or a short ID."""
+    return bool(uuid and re.fullmatch(r'[0-9A-F]{24}', uuid) and uuid not in ('0' * 24, 'F' * 24)
+                and controller.lower() == '000600000000' + bytes.fromhex(uuid)[::-1].hex())
+
+
 def collection_link(log, receipts):
     metadata = log.get('metadata', {})
     key = (log['id'], log.get('sizeBytes'))
@@ -309,10 +315,9 @@ def collection_link(log, receipts):
             or metadata.get('gcsUUID') or log.get('status') == 'error'):
         return None, 'unavailable'
     uuid = receipts[key]
-    if uuid and re.fullmatch(r'[0-9A-F]{24}', uuid) and uuid not in ('0' * 24, 'F' * 24):
-        controller = '000600000000' + bytes.fromhex(uuid)[::-1].hex()
-        if log['droneID'].lower() == controller == str(metadata.get('sys_uuid', '')).lower():
-            return uuid, 'collected'
+    if (matches_aqua_controller(log['droneID'], uuid)
+            and log['droneID'].lower() == str(metadata.get('sys_uuid', '')).lower()):
+        return uuid, 'collected'
     # A contradiction for this file also prevents borrowing a sibling's link.
     return None, 'collection-conflict'
 

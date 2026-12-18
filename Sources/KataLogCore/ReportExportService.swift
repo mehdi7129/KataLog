@@ -293,12 +293,24 @@ public enum ReportExportService {
     }
 
     public static func publishJSON(_ data: Data, to destination: URL) throws -> String? {
-        let staging = destination.deletingLastPathComponent().appendingPathComponent(".katalog-json-" + UUID().uuidString)
+        try publishDocument(data, to: destination, recordedAt: nil)
+    }
+
+    /// Set the recording clock on our open staging file before publication.
+    /// This leaves any existing destination and the original ULog untouched on failure.
+    public static func publishDocument(_ data: Data, to destination: URL, recordedAt: Date?) throws -> String? {
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".katalog-report-" + UUID().uuidString)
         let descriptor = Darwin.open(staging.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? FileManager.default.removeItem(at: staging) }
         try handle.write(contentsOf: data)
+        if let recordedAt {
+            var attributes = stat()
+            guard Darwin.fstat(descriptor, &attributes) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let times = [attributes.st_atimespec, timespec(tv_sec: Int(recordedAt.timeIntervalSince1970), tv_nsec: 0)]
+            guard Darwin.futimens(descriptor, times) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
         try handle.synchronize()
         try handle.close()
         try Task.checkCancellation()
@@ -322,7 +334,7 @@ public enum ReportExportService {
         }
         guard Darwin.rename(source.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         if noPOSIXPermissions {
-            return "Ce volume ne protège pas le rapport JSON avec des permissions privées (0600)."
+            return "Ce volume ne protège pas le rapport avec des permissions privées (0600)."
         }
         try requirePrivateMode(destination)
         return nil

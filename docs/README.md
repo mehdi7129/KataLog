@@ -1,7 +1,7 @@
 # Documentation de KataLog
 
 Télécharger la [dernière version stable](https://github.com/mehdi7129/KataLog/releases/latest).
-Le candidat **0.10.0 (build 30)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
+Le candidat **0.10.0 (build 32)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
 stable ARM. Les détails par version figurent dans le [changelog](../CHANGELOG.md).
 Pour installer l’app, commencer par le [README du projet](../README.md#installer).
 
@@ -154,7 +154,12 @@ options privées distinctes. Cette fonctionnalité est disponible à partir de l
    dans le même segment valide. Aucune position n’est interpolée dans une lacune.
 5. **Exporter ce log** propose un rapport HTML des messages et mesures, ou les
    **Données de la fiche (JSON)**. Ce JSON inclut les paramètres, topics et GPS
-   de la fiche ; il ne représente pas toutes les séries brutes du fichier ULog.
+   de la fiche. Les séries brutes complètes restent dans l’ULog.
+   Le nom proposé reprend l’alias actuel et le début de l’enregistrement,
+   par exemple `AQUA_3__2024-02-29__23_59_59.json`. Le Finder reprend la date
+   GPS quand elle est disponible. L’heure de génération du rapport et le nom
+   du fichier d’origine restent distincts dans le JSON. Un relevé de courbes
+   ajoute le suffixe `__releve` pour le distinguer de la fiche complète.
 
 Les détails calculés sont conservés séparément dans SQLite et restent consultables
 si le fichier source devient indisponible. Les positions proviennent des ULog :

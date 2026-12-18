@@ -26,7 +26,7 @@ configuration="${KATALOG_CONFIGURATION:-release}"
 sign_identity="${KATALOG_SIGN_IDENTITY:--}"
 output_dir="${KATALOG_DIST_DIR:-$project_dir/dist}"
 version="${KATALOG_VERSION:-0.10.0}"
-build_number="${KATALOG_BUILD_NUMBER:-30}"
+build_number="${KATALOG_BUILD_NUMBER:-32}"
 update_channel="${KATALOG_UPDATE_CHANNEL:-disabled}"
 update_feed_url="${KATALOG_UPDATE_FEED_URL:-}"
 update_public_key="${KATALOG_UPDATE_PUBLIC_KEY:-}"
@@ -228,6 +228,9 @@ update_arguments=(configure --app "$app_path" --channel "$update_channel" --arch
 if [[ -n "$update_feed_url" ]]; then update_arguments+=(--feed-url "$update_feed_url"); fi
 if [[ -n "$update_public_key" ]]; then update_arguments+=(--public-key "$update_public_key"); fi
 python3 tools/update-feed.py "${update_arguments[@]}"
+# The atomic plist rewrite uses a private temporary file. Restore bundle read
+# access before signing, including for other accounts on a shared Mac.
+/bin/chmod 0644 "$app_path/Contents/Info.plist"
 printf 'APPL????' > "$app_path/Contents/PkgInfo"
 /usr/bin/plutil -lint "$app_path/Contents/Info.plist"
 python3 tools/sign-bundle.py --app "$app_path" --identity "$sign_identity"

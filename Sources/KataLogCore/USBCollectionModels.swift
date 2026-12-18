@@ -32,6 +32,7 @@ public struct USBLogTransfer: Codable, Identifiable, Sendable {
     public var state = "queued"
     public var bytes: Int64 = 0
     public var localPath: String?
+    public var localFilename: String { localPath.map { ($0 as NSString).lastPathComponent } ?? log.filename }
     public var sha256: String?
     public var error: String?
     /// A verified copy still needs analysis, even after unplugging the device.
