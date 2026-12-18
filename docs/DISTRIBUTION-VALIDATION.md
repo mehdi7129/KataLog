@@ -1,7 +1,7 @@
 > **Document historique — recette 0.5.2 (7) du 29 septembre 2026.**
 > Les mentions de dépôt privé et de Sparkle planifié décrivent cette recette.
-> La procédure courante figure dans [RELEASING.md](RELEASING.md) ; la dernière
-> qualification stable est celle de [0.8.2 (build 21)](RELEASE-0.8.2.md).
+> Consultez la [procédure de distribution](RELEASING.md) et
+> [l’index des versions qualifiées](README.md#historique-des-releases-et-des-travaux) pour les livraisons récentes.
 
 # Recette de distribution 0.5.2 (7)
 

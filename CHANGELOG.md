@@ -5,8 +5,9 @@
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.10.0 · build 33
+## 0.10.0 · build 33 · 2026-12-18
 
+[Release GitHub](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) · [Télécharger le DMG Apple Silicon](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) ·
 [Compatibilité, installation et vérifications](docs/RELEASE-0.10.0.md)
 
 - **Synthèse → Moteurs** relie chaque signal Aqua au moteur identifié dans le log. Les messages conservent le texte du firmware, le nœud CAN, l’index et le paramètre utilisé. Une référence absente ou ambiguë est signalée.

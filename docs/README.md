@@ -14,8 +14,9 @@ Pour installer l’app, commencer par le [README du projet](../README.md#install
 | Comprendre la version stable et ses contrôles | [Dernière release](https://github.com/mehdi7129/KataLog/releases/latest), [procédure de qualification](RELEASING.md), [changelog](../CHANGELOG.md) |
 | Classer les logs par client et gérer le nettoyage | [Clients et interface](CLIENTS-BENTO.md) |
 | Identifier les drones | [Numérotation et identité](STOCK-IDENTITY.md) |
+| Relier un défaut au moteur indiqué dans le log | [Références moteur Aqua](../README.md#identifier-un-moteur-aqua) · [Exemples et cas indéterminés](RELEASE-0.10.0.md#retrouver-le-moteur-en-cause) |
 | Comprendre la collecte et ses limites | [Collecte GCS](GCS-COLLECTION.md), [USB direct](USB-COLLECTION.md) |
-| Lire les mesures de capacité et les budgets non atteints | [Capacité et limites mesurées le 14 novembre 2026](CAPACITY-2026-11-14.md) |
+| Consulter les mesures de capacité | [Résultats de la 0.10.0](RELEASE-0.10.0.md#mesures-de-capacité) · [Limites de la 0.9.0](CAPACITY-2026-11-14.md) |
 | Utiliser les favoris, la comparaison, les notes et le suivi de sauvegarde | [Suivi des logs en 0.8.6](WORKFLOW-IMPROVEMENTS.md) |
 | Produire un diagnostic local | [Diagnostic](DIAGNOSTICS.md) |
 | Comprendre les données importées, les détails et les rapports | [Contrat d’import](IMPORT-CONTRACT.md) |
@@ -329,7 +330,7 @@ remplacent pas l’état de la
 
 | Étape | Documents |
 | --- | --- |
-| 0.10.0 | [Qualification](RELEASE-0.10.0.md), [moteurs Aqua](../README.md#identifier-un-moteur-aqua), [mise à jour](UPDATING.md#passage-à-0100) |
+| 0.10.0 | [Téléchargement](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0), [qualification](RELEASE-0.10.0.md), [moteurs Aqua](../README.md#identifier-un-moteur-aqua), [mise à jour](UPDATING.md#passage-à-0100) |
 | 0.9.0 | [Qualification](RELEASE-0.9.0.md), [capacité et limites](CAPACITY-2026-11-14.md), [plan et double vérification](PLAN-USB-INTEL-RELEASE.md), [USB](USB-COLLECTION.md) |
 | 0.8.8 | [Release](RELEASE-0.8.8.md), [clarté des explications](../research/alerts/CLARITY-20261015.md) |
 | 0.8.7 | [Release](RELEASE-0.8.7.md), [catalogue des alertes](../research/alerts/README.md) |

@@ -1,8 +1,24 @@
 # Publication publique et confidentialité
 
-## Candidat courant
+## Distribution 0.10.0
 
-La [génération 0.10.0 (33)](RELEASE-0.10.0.md) est destinée exclusivement à macOS 27.x sur Apple Silicon. Les conteneurs finaux et le feed suivent la [procédure de distribution](RELEASING.md). GitHub indique la [dernière version effectivement publiée](https://github.com/mehdi7129/KataLog/releases/latest).
+La [version 0.10.0 (build 33)](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) est publiée le **18 décembre 2026** pour les
+Mac **Apple Silicon sous macOS 27.x**. Le [tag annoté `v0.10.0`](https://github.com/mehdi7129/KataLog/tree/v0.10.0)
+pointe sur [`1d3b813`](https://github.com/mehdi7129/KataLog/commit/1d3b8133a0d0cb1bc87fc0a2c7287d0c8c3e5933).
+L’app et le DMG sont signés Developer ID et notarisés par Apple.
+
+Les [contrôles de distribution](RELEASE-0.10.0.md#archives-publiées)
+relient le manifeste de compilation au ZIP et au DMG vérifiés sur deux
+instances Apple Silicon. Les cinq fichiers proposés sur GitHub ont été
+retéléchargés sans authentification et comparés aux fichiers préparés.
+La mise à jour signée suit la [procédure de distribution](RELEASING.md).
+Le flux Intel et les archives de 0.9.0 restent disponibles.
+
+La revue a couvert les fichiers du tag, les objets Git récupérés, les
+métadonnées GitHub consultées, les fichiers de l’app et ses archives
+embarquées. Les essais publiés utilisent des données synthétiques.
+Les logs de terrain, les identifiants de flotte, les captures locales et les
+rapports privés restent hors du dépôt.
 
 ## État de la distribution 0.9.0
 

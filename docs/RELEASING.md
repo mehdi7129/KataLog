@@ -1,7 +1,10 @@
 # Distribution macOS hors App Store
 
-La [version 0.10.0, build 33](RELEASE-0.10.0.md) cible exclusivement **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué et le flux Sparkle stable est
-`updates/stable/appcast.xml`. GitHub conserve les versions Intel historiques.
+La [version 0.10.0, build 33](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) a été publiée le **18 décembre 2026**
+pour **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué.
+La [recette de distribution](RELEASE-0.10.0.md#archives-publiées) relie le tag,
+les archives et les attestations GitHub. Le flux Sparkle des Mac Apple Silicon
+est `updates/stable/appcast.xml`. Le flux Intel conserve le build 28.
 
 La version **0.9.0, build 28** est publiée le **14 novembre 2026**, après
 **0.8.8, build 27**. Sa [recette](RELEASE-0.9.0.md) consigne les binaires natifs
@@ -28,6 +31,21 @@ La [recette 0.8.8](RELEASE-0.8.8.md) conserve uniquement ses résultats historiq
 
 Le [plan et sa double vérification](PLAN-USB-INTEL-RELEASE.md) décrivent les décisions
 USB/Intel. Le [banc USB](USB-COLLECTION.md#banc-sans-matériel) ne contacte aucun matériel.
+
+### Mesurer la capacité avec le moteur de distribution
+
+[Le workflow de capacité](../.github/workflows/capacity.yml) prépare le même
+CPython et les mêmes dépendances que le bundle via `tools/build-engine.sh`.
+Le test SQL s’exécute avec le Python de cet environnement. Il mesure les
+requêtes sur la bibliothèque synthétique, sans inclure le lancement de la
+partie graphique ni le temps de construction du moteur.
+
+Pour comparer deux mesures, conserver les rapports `engine-runtime.json`
+(versions et empreintes du moteur), `context.json` (machine et interpréteur)
+et `library.json` (version SQLite, mémoire, identités et durées).
+Le manifeste du moteur peut être comparé à celui de l’app dans
+`Contents/Helpers/KataLogEngine.app/Contents/Resources/runtime-manifest.json`.
+Conserver aussi les échecs et indiquer l’environnement de chaque résultat.
 
 ## Construire nativement
 
