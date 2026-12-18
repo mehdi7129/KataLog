@@ -99,3 +99,77 @@ class PromotionTests(unittest.TestCase):
         dmg.write_bytes(b'DMG')
         with self.assertRaisesRegex(ValueError, 'dmg selected'):
             module.promotion(*self.args)
+
+    def hosted_jobs(self):
+        def job(replica, number):
+            step = dict(name=module.SMOKE_STEP, status='completed', conclusion='success',
+                        started_at='2026-01-03T12:00:10Z', completed_at='2026-01-03T12:02:30Z')
+            return dict(name=f'Signed candidate ARM64 / macOS 27 / {replica}', id=number,
+                        run_id=20, run_attempt=2, runner_id=number + 40, head_sha=self.args[3],
+                        head_branch='main', runner_group_id=0, runner_group_name='GitHub Actions',
+                        labels=['xcode-27'], status='completed', conclusion='success', steps=[step],
+                        started_at='2026-01-03T12:00:00Z', completed_at='2026-01-03T12:05:00Z')
+        return dict(total_count=2, jobs=[job('a', 1), job('b', 2)])
+
+    def share_platform(self, *, same_boot=False):
+        a, b = (self.root / f'smoke-arm64-macos-27-{key}' for key in ('a', 'b'))
+        original = json.loads((a / 'native-host.json').read_text())
+        receipt = json.loads((b / 'summary.json').read_text())
+        host = receipt['nativeHost']
+        host['instanceSHA256'] = original['instanceSHA256']
+        if same_boot:
+            host['bootSessionUUID'] = original['bootSessionUUID']
+        (b / 'native-host.json').write_text(json.dumps(host))
+        (b / 'summary.json').write_text(json.dumps(receipt))
+
+    def test_concurrent_distinct_hosted_runners_can_share_a_platform_uuid(self):
+        self.share_platform()
+        response = self.hosted_jobs()
+        response['jobs'].reverse()
+        predicate = module.promotion(*self.args, github_jobs=response)
+        self.assertEqual(predicate['hostedAssignments']['a']['runnerID'], 41)
+        self.assertEqual(predicate['hostedAssignments']['b']['jobID'], 2)
+        self.assertEqual(predicate['hostedAssignments']['b']['smokeStart'], '2026-01-03T12:00:10Z')
+
+    def test_never_accept_one_boot_even_with_two_job_ids(self):
+        self.share_platform(same_boot=True)
+        with self.assertRaisesRegex(ValueError, 'distinct native runner sessions'):
+            module.promotion(*self.args, github_jobs=self.hosted_jobs())
+
+    def test_unrelated_duplicate_or_unsuccessful_assignments_are_rejected(self):
+        for field, value in [('id', 1), ('runner_id', 41), ('runner_id', 0), ('runner_id', None),
+                             ('runner_group_id', 9), ('runner_group_name', 'Private'),
+                             ('labels', ['self-hosted']), ('head_branch', 'feature'),
+                             ('head_sha', 'a' * 40), ('run_id', 22), ('run_attempt', 1),
+                             ('status', 'in_progress'), ('conclusion', 'failure'), ('name', 'unrelated')]:
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                jobs = self.hosted_jobs()
+                jobs['jobs'][1][field] = value
+                module.promotion(*self.args, github_jobs=jobs)
+
+    def test_two_overlapping_jobs_do_not_suffice_without_overlapping_checks(self):
+        self.share_platform()
+        for field, value in [('started_at', '2026-01-03T12:02:30Z'),
+                             ('started_at', '2026-01-03T12:03:00Z'),
+                             ('started_at', '2026-01-03T11:59:00Z'), ('started_at', None),
+                             ('completed_at', '2026-01-03T12:06:00Z'),
+                             ('status', 'skipped'), ('conclusion', 'cancelled'), ('name', 'Other step')]:
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                jobs = self.hosted_jobs()
+                jobs['jobs'][1]['steps'][0].update(completed_at='2026-01-03T12:04:00Z')
+                jobs['jobs'][1]['steps'][0][field] = value
+                module.promotion(*self.args, github_jobs=jobs)
+
+    def test_partial_or_ambiguous_github_response_is_rejected(self):
+        jobs = self.hosted_jobs()
+        jobs['total_count'] = 3
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            module.promotion(*self.args, github_jobs=jobs)
+        jobs['jobs'].append(jobs['jobs'][0])
+        with self.assertRaisesRegex(ValueError, 'one GitHub job'):
+            module.promotion(*self.args, github_jobs=jobs)
+        jobs = self.hosted_jobs()
+        steps = jobs['jobs'][0]['steps']
+        steps.append(steps[0])
+        with self.assertRaisesRegex(ValueError, 'one native smoke step'):
+            module.promotion(*self.args, github_jobs=jobs)
