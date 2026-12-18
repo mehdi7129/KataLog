@@ -10,7 +10,8 @@ un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et ra
 
 **0.10.0 · build 33 · macOS 27.x · Apple Silicon · GPL-3.0-only**
 
-[**Télécharger la version stable**](https://github.com/mehdi7129/KataLog/releases/latest) ·
+[**Télécharger le DMG 0.10.0**](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) ·
+[Mac Intel ou macOS 15/26](#installer) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
@@ -24,12 +25,12 @@ un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et ra
 
 | Version | Mac compatible | Disponibilité |
 | --- | --- | --- |
-| 0.10.0 · build 33 | Apple Silicon sous macOS 27.x | [Versions publiées](https://github.com/mehdi7129/KataLog/releases) · [Vérifications](docs/RELEASE-0.10.0.md) |
-| 0.9.0 · build 28 | Intel ou Apple Silicon, à partir de macOS 15 | [Télécharger la 0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) |
+| 0.10.0 · build 33 | Apple Silicon sous macOS 27.x | [DMG arm64](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) · [Notes de version](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) |
+| 0.9.0 · build 28 | Apple Silicon sous macOS 15 ou 26 | [DMG arm64](https://github.com/mehdi7129/KataLog/releases/download/v0.9.0/KataLog-0.9.0-macOS-arm64.dmg) |
+| 0.9.0 · build 28 | Intel sous macOS 15 ou 26 | [DMG x86_64](https://github.com/mehdi7129/KataLog/releases/download/v0.9.0/KataLog-0.9.0-macOS-x86_64.dmg) |
 
-Pour Apple Silicon sous macOS 27.x, choisissez le DMG **arm64** de la 0.10.0.
-Pour macOS 15 ou 26, choisissez la 0.9.0 dans l’architecture de votre Mac.
-Sur Intel, utilisez le DMG **x86_64** de la 0.9.0.
+Dans le menu **Pomme → À propos de ce Mac**, regardez la version de macOS et la
+puce. Une puce Apple M1 ou plus récente correspond à **Apple Silicon**.
 
 Quittez KataLog, ouvrez le DMG, glissez **KataLog.app** dans **Applications**,
 éjectez le disque, puis lancez l’app. Les distributions stables sont signées
@@ -37,6 +38,10 @@ Developer ID et notarisées par Apple. Le moteur Python est inclus.
 
 La première ouverture crée une bibliothèque vide. Remplacer l’app lors d’une mise
 à jour conserve les analyses, clients, notes, favoris et réglages existants.
+
+[Contrôles de la version 0.10.0](docs/RELEASE-0.10.0.md) ·
+[Empreintes SHA-256](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/SHA256SUMS.txt) ·
+[Toutes les versions](https://github.com/mehdi7129/KataLog/releases)
 
 ## Récupérer les logs
 
