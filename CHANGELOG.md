@@ -5,6 +5,23 @@
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
+## 0.11.0 · build 34 · branche de développement
+
+- **Courbes → Mesures → Moteurs · tr/min** compare jusqu’à quatre moteurs sur
+  une échelle commune ou en vues séparées. Les raccourcis de la synthèse et
+  des messages ouvrent directement le moteur concerné.
+- La sélection est propre à chaque log. Par exemple, dans un enregistrement
+  fictif, on peut ajouter **J11** à **J10** et **J13** sans perdre l’instant
+  fixé. Le zoom et les flèches du clavier permettent d’examiner le passage.
+- Les régimes signés, les vrais zéros, les voies absentes et les lacunes sont
+  distingués. Le catalogue avancé affiche aussi l’unité et la référence.
+  Une attribution ambiguë conserve la mesure et indique la raison.
+- Les repères Torqeedo distinguent alertes horodatées, séquences de défaut
+  ESC et demandes de redémarrage. L’heure du relevé reste visible séparément.
+- Les 2 048 points sont partagés entre les courbes avec réduction min/max
+  par segment. Les relevés HTML et JSON conservent les points affichés,
+  les limites de couverture et les requêtes de sélection et de lecture.
+
 ## 0.10.0 · build 33 · 2026-12-18
 
 [Release GitHub](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) · [Télécharger le DMG Apple Silicon](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) ·

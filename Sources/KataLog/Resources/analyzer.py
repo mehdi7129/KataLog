@@ -295,7 +295,7 @@ def base_log(path, root, digest, size):
     }
 
 
-def preflight(path, admitted=None, motor_parameters=None):
+def preflight(path, admitted=None, motor_parameters=None, *, definitions_only=False):
     """Validate ULog record framing, including potentially truncated final data.
 
     pyulog can accept a truncated last record without setting file_corruption.
@@ -342,6 +342,11 @@ def preflight(path, admitted=None, motor_parameters=None):
                 if not 65 <= kind <= 90:
                     issues.append(f"Type de message ULog invalide à l'octet {offset}.")
                     break
+                # pyulog retains subsequent changes but collapses repeated initial
+                # parameters. A series read needs just this extra header check.
+                if definitions_only and kind in (ULog.MSG_TYPE_ADD_LOGGED_MSG, ULog.MSG_TYPE_LOGGING,
+                                                 ULog.MSG_TYPE_LOGGING_TAGGED):
+                    return issues
                 if kind == ULog.MSG_TYPE_PARAMETER and motor_parameters is not None and count <= 48:
                     observe_parameter(motor_parameters, stream.read(count))
                 else:
@@ -1350,28 +1355,41 @@ def telemetry_series(log_id, database, request):
         paths = [row[0] for row in db.execute('SELECT path FROM sources WHERE log_id=? ORDER BY path', (log_id,))]
     finally:
         db.close()
-    from telemetry_extractor import extract_recipe, extract_series, RECIPES
+    from telemetry_extractor import extract_recipe, extract_series, requested_fields
+    from motor_references import rpm_index
+    fields = requested_fields(request)
+    topics = {topic for topic, _ in fields}
+    rpm = any(rpm_index(topic, field) is not None for topic, field in fields)
+    if rpm:
+        topics.add('torqeedo_error')
     for source in paths:
         path = Path(source)
         try:
-            before = stat_signature(path.stat())
-            if digest_file(path) != log_id:
-                continue
-            recipe = request.get('recipe')
-            fields = RECIPES.get(recipe, []) if isinstance(recipe, str) else recipe or [(request.get('topic'), request.get('field'))]
-            topics = sorted({item[0] for item in fields if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str)})
-            ulog = ULog(str(path), message_name_filter_list=topics)
-            options = {key: request[key] for key in ('instance', 'timeFrom', 'timeTo', 'budget') if key in request}
-            if request.get('recipe') is not None:
-                value = extract_recipe(ulog, request['recipe'], **options)
-            else:
-                if not isinstance(request.get('topic'), str) or not isinstance(request.get('field'), str):
-                    raise ValueError('Sélectionnez un topic et un champ, ou une recette de télémétrie.')
-                series = extract_series(ulog, request['topic'], request['field'], **options)
-                value = {'series': [series], 'missingFields': [], 'pointBudget': request.get('budget', 2048), 'displayedPointCount': series['displayedPointCount']}
-            if stat_signature(path.stat()) != before:
-                continue
-            return {'seriesVersion': 1, 'logID': log_id, **value}
+            # Hash, inspect definitions and decode the same physical file.
+            with open_ulog(path.parent, path, path.stat().st_size) as (stream, before):
+                if digest_file(path, admitted=stream) != log_id:
+                    continue
+                options = {key: request[key] for key in ('instance', 'timeFrom', 'timeTo', 'budget') if key in request}
+                if rpm:
+                    history = {}
+                    if preflight(path, stream, history, definitions_only=True):
+                        raise ValueError("Définitions ULog incomplètes pour l’identification des moteurs.")
+                    options.update(parameter_history=history, focusSeconds=request.get('focusSeconds'))
+                # Outside the import loop, use the buffered file directly
+                # instead of running Python budget checks on every tiny read.
+                # pyulog closes its input, so duplicate the admitted descriptor
+                # and keep the original open for the final identity check.
+                with os.fdopen(os.dup(stream.stream.fileno()), 'rb') as source_stream:
+                    source_stream.seek(0)
+                    ulog = ULog(source_stream, message_name_filter_list=sorted(topics))
+                if request.get('recipe') is not None:
+                    value = extract_recipe(ulog, request['recipe'], **options)
+                else:
+                    series = extract_series(ulog, request['topic'], request['field'], **options)
+                    value = {'series': [series], 'missingFields': [], 'pointBudget': request.get('budget', 2048),
+                             'displayedPointCount': series['displayedPointCount']}
+                verify_ulog(path.parent, path, stream.stream, before)
+                return {'seriesVersion': 1, 'logID': log_id, **value}
         except OSError:
             continue
     raise ValueError('Source ULog absente ou modifiée : une copie originale est nécessaire pour charger les séries.')

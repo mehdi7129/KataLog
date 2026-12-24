@@ -21,58 +21,89 @@ struct FlightAnalysisView: View {
     @State private var exportError: String?
     @State private var exportNotice: String?
     @State private var showTable = false
+    @State private var motors = MotorSelection(channels: [], saved: nil)
+    @State private var channels: [RPMChannel] = []
+    @State private var pinned = false
+    @State private var activeEvent: MotorEvent?
+    @State private var targetTime: Double?
+    private var comparing: Bool { recipe == "rpm" }
+    private var motorChannels: [RPMChannel] { channels.filter { $0.instance == instance } }
 
     private var style: FlightUIStyle { FlightUIStyle(colorScheme) }
     private var palette: Palette { Palette(dark: colorScheme == .dark) }
     private var fields: [TelemetryField] { log.telemetryCatalogue ?? [] }
     private var extractableFields: [TelemetryField] { fields.filter(\.extractable) }
     private var series: [TelemetrySeries] { study.response?.series ?? [] }
-    private var domain: ClosedRange<Double> { FlightStudyPresentation.timeDomain(series) }
+    private var domain: ClosedRange<Double> {
+        comparing ? MotorTimeline.domain(request: study.displayedRequest, duration: log.durationSeconds)
+                  : FlightStudyPresentation.timeDomain(series)
+    }
     private var position: ObservedPosition? {
         study.selectedTime.flatMap { TimelineSelection.position(at: $0, track: log.track) }
     }
     private var instances: [Int] {
-        Array(Set(FlightStudyPresentation.recipeFields(recipe, catalogue: fields).map(\.instance))).sorted()
+        if comparing { return Array(Set(channels.map(\.instance))).sorted() }
+        return Array(Set(FlightStudyPresentation.recipeFields(recipe, catalogue: fields).map(\.instance))).sorted()
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: comparing ? 12 : 18) {
                 heading
                 controls
                 status
+                if comparing {
+                    MotorComparisonView(channels: motorChannels, motors: motors,
+                                        needsSource: channels.isEmpty && fields.contains(where: RPMChannel.unverified),
+                                        study: study,
+                                        domain: domain, pinned: $pinned, activeEvent: $activeEvent,
+                                        change: changeMotors)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 18) {
-                        curves.frame(minWidth: 530, maxWidth: .infinity)
+                        studyPanels.frame(minWidth: 530, maxWidth: .infinity)
                         context.frame(width: 320).fixedSize(horizontal: false, vertical: true)
                     }.frame(minWidth: 880)
-                    VStack(alignment: .leading, spacing: 18) { curves; context }
+                    VStack(alignment: .leading, spacing: 18) { studyPanels; context }
                 }
                 table
-            }.padding(24)
+            }.padding(.horizontal, 24).padding(.vertical, comparing ? 14 : 24)
         }
         .foregroundStyle(style.primary).background(style.background)
         .buttonStyle(WorkspaceActionButtonStyle(palette: palette, compact: true)).tint(palette.primary)
         .task(id: log.id) {
-            study.reset()
+            study.prepare(logID: log.id)
+            channels = RPMChannel.channels(in: fields)
             restoreSelection()
-            load()
+            load(restoring: true)
         }
         .onDisappear { study.cancel() }
         .onChange(of: advancedMode) { _, enabled in
-            if !enabled && recipe == "custom" { recipe = "battery" }
+            if !enabled && recipe == "custom" { changeRecipe("battery") }
         }
-        .onChange(of: study.selectedTime) { _, value in cursorInput = value.map { String(format: "%.3f", $0) } ?? "" }
+        .onChange(of: study.selectedTime, initial: true) { _, value in
+            cursorInput = value.map { String(format: comparing ? "%.6f" : "%.3f", $0) } ?? ""
+        }
+        .onChange(of: study.isLoading) { _, loading in
+            if !loading { settleMotorCursor() }
+        }
         .accessibilityIdentifier("flight.analysis")
     }
 
     private var heading: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Courbes et chronologie").font(.system(size: 20, weight: .semibold)).tracking(-0.4)
+                Text(comparing ? "Régime des moteurs" : "Courbes et chronologie")
+                    .font(.system(size: 20, weight: .semibold)).tracking(-0.4)
                 Spacer()
-                Text("4 courbes maximum · 2 048 points au total")
-                    .font(.system(size: 11)).foregroundStyle(style.secondary)
+                if comparing && study.isLoading {
+                    ProgressView().controlSize(.small)
+                    Text("Lecture…").font(.callout)
+                    Button("Annuler") { study.cancel(showNotice: true) }.accessibilityIdentifier("analysis.loading")
+                } else {
+                    Text("4 courbes maximum · 2 048 points au total")
+                        .font(.system(size: 11)).foregroundStyle(style.secondary)
+                }
                 Menu {
                     Button("Relevé HTML · courbes et contexte") { chooseExport(html: true) }
                     Button("Relevé JSON · points et provenance") { chooseExport(html: false) }
@@ -80,52 +111,75 @@ struct FlightAnalysisView: View {
                     .disabled(study.isLoading || study.isExporting || study.response == nil)
                     .accessibilityIdentifier("analysis.export")
             }
-            Text("\(log.displayName) · \(log.fileName)")
-                .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-            Text("Temps relatif du log. Les valeurs affichées sont des observations, sans diagnostic automatique.")
-                .font(.system(size: 12)).foregroundStyle(style.secondary)
+            if !comparing {
+                Text("\(log.displayName) · \(log.fileName)")
+                    .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                Text("Temps relatif du log. Les valeurs affichées sont des observations, sans diagnostic automatique.")
+                    .font(.system(size: 12)).foregroundStyle(style.secondary)
+            }
         }
     }
 
     private var controls: some View {
-        FlightPanel {
-            VStack(alignment: .leading, spacing: 14) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 16) { recipeControl; sourceControl }
-                    VStack(alignment: .leading, spacing: 14) { recipeControl; sourceControl }
+        FlightPanel(padding: comparing ? 14 : 20) {
+            VStack(alignment: .leading, spacing: 12) {
+                if comparing {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .bottom, spacing: 14) { recipeControl; sourceControl; Spacer(); windowControls }
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .bottom, spacing: 14) { recipeControl; sourceControl }
+                            windowControls
+                        }
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 16) { recipeControl; sourceControl }
+                        VStack(alignment: .leading, spacing: 14) { recipeControl; sourceControl }
+                    }
+                    Divider()
+                    windowControls
+                    Text("Laisser les bornes vides utilise toute la durée disponible. Les originaux restent inchangés.")
+                        .font(.system(size: 11)).foregroundStyle(style.secondary)
                 }
-                Divider()
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("Fenêtre · s").font(.system(size: 12, weight: .medium))
-                    TextField("Début", text: $windowFrom).frame(width: 85)
-                        .accessibilityLabel("Début de la fenêtre, secondes relatives")
-                    Text("→").foregroundStyle(style.secondary)
-                    TextField("Fin", text: $windowTo).frame(width: 85)
-                        .accessibilityLabel("Fin de la fenêtre, secondes relatives")
-                    Button("Appliquer") { load() }.disabled(study.isLoading)
-                        .accessibilityIdentifier("analysis.window.apply")
-                    Button("Tout le log") { windowFrom = ""; windowTo = ""; load() }
-                        .disabled(study.isLoading).controlSize(.small)
-                    Spacer(minLength: 0)
-                }
-                Text("Laisser les bornes vides utilise toute la durée disponible. Les originaux restent inchangés.")
-                    .font(.system(size: 11)).foregroundStyle(style.secondary)
-            }
-            .textFieldStyle(.roundedBorder)
+            }.textFieldStyle(.roundedBorder)
         }
+    }
+
+    private var windowControls: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Fenêtre · s").font(.system(size: 12, weight: .medium))
+            TextField("Début", text: $windowFrom).monospacedDigit().frame(width: 106)
+                .onSubmit { load() }
+                .accessibilityLabel("Début de la fenêtre, secondes relatives")
+            Text("→").foregroundStyle(style.secondary)
+            TextField("Fin", text: $windowTo).monospacedDigit().frame(width: 106)
+                .onSubmit { load() }
+                .accessibilityLabel("Fin de la fenêtre, secondes relatives")
+            Button("Appliquer") { load() }
+                .accessibilityIdentifier("analysis.window.apply")
+            Button("Tout le log") { windowFrom = ""; windowTo = ""; load() }
+                .controlSize(.small)
+            if comparing {
+                Menu {
+                    ForEach([10, 30, 60, 300], id: \.self) { span in
+                        Button("\(span) s autour du curseur") { zoom(span: Double(span)) }
+                    }
+                } label: { Label("Zoom", systemImage: "plus.magnifyingglass") }
+                .fixedSize().accessibilityIdentifier("analysis.rpm.zoom")
+            }
+        }.fixedSize(horizontal: true, vertical: false)
     }
 
     private var recipeControl: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text("Mesures").font(.system(size: 11)).foregroundStyle(style.secondary)
-            Picker("Mesures", selection: $recipe) {
+            Picker("Mesures", selection: Binding(get: { recipe }, set: changeRecipe)) {
                 Text("Batterie").tag("battery")
+                Text("Moteurs · tr/min").tag("rpm")
                 Text("GNSS").tag("gnss")
                 Text("Estimateur EKF").tag("ekf")
                 if advancedMode { Text("Champ du catalogue").tag("custom") }
             }.labelsHidden().frame(width: 210)
-                .disabled(study.isLoading)
-                .onChange(of: recipe) { _, _ in instance = instances.first ?? 0; load() }
                 .accessibilityIdentifier("analysis.recipe")
         }
     }
@@ -138,12 +192,11 @@ struct FlightAnalysisView: View {
                     Text("Aucun champ numérique extractible dans le catalogue.")
                         .font(.system(size: 12)).foregroundStyle(style.secondary)
                 } else {
-                    Picker("Champ du catalogue", selection: $fieldKey) {
+                    Picker("Champ du catalogue", selection: Binding(get: { fieldKey }, set: { fieldKey = $0; load() })) {
                         ForEach(extractableFields) { field in
-                            Text("\(field.topic) · \(field.instance) · \(field.field) [\(unit(field.unit))]").tag(field.key)
+                            Text(catalogueLabel(field)).tag(field.key)
                         }
                     }.labelsHidden().frame(minWidth: 260, maxWidth: .infinity)
-                        .disabled(study.isLoading).onChange(of: fieldKey) { _, _ in if recipe == "custom" { load() } }
                         .accessibilityIdentifier("analysis.field")
                 }
             }
@@ -154,10 +207,9 @@ struct FlightAnalysisView: View {
                     Text(fields.isEmpty ? "Catalogue indisponible · la lecture précisera les champs absents." : "Aucune instance compatible enregistrée.")
                         .font(.system(size: 12)).foregroundStyle(style.secondary)
                 } else {
-                    Picker("Instance enregistrée", selection: $instance) {
+                    Picker("Instance enregistrée", selection: Binding(get: { instance }, set: changeInstance)) {
                         ForEach(instances, id: \.self) { Text("Instance \($0)").tag($0) }
-                    }.labelsHidden().frame(width: 160)
-                        .disabled(study.isLoading).onChange(of: instance) { _, _ in load() }
+                    }.labelsHidden().frame(width: comparing ? 118 : 160)
                         .accessibilityIdentifier("analysis.instance")
                 }
             }
@@ -178,12 +230,12 @@ struct FlightAnalysisView: View {
             Label(warning, systemImage: "info.circle").font(.system(size: 12)).foregroundStyle(style.amber)
                 .textSelection(.enabled).accessibilityIdentifier("analysis.preference-warning")
         }
-        if study.isLoading {
+        if study.isLoading && !comparing {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text("Lecture des mesures de la fenêtre…")
                 Spacer()
-                Button("Annuler") { study.cancel() }.controlSize(.small)
+                Button("Annuler") { study.cancel(showNotice: true) }.controlSize(.small)
             }.font(.system(size: 12)).padding(14)
                 .background(style.raised, in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityIdentifier("analysis.loading")
@@ -210,6 +262,15 @@ struct FlightAnalysisView: View {
         }
     }
 
+    @ViewBuilder private var studyPanels: some View {
+        if comparing {
+            VStack(spacing: 12) {
+                cursor.fixedSize(horizontal: false, vertical: true)
+                if !series.isEmpty { MotorTechnicalDetails(series: series) }
+            }
+        } else { curves }
+    }
+
     private var curves: some View {
         VStack(alignment: .leading, spacing: 16) {
             if series.isEmpty {
@@ -232,19 +293,19 @@ struct FlightAnalysisView: View {
                 HStack {
                     Text("Instant partagé").font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Text(study.selectedTime.map { "t = \(FlightUIFormat.seconds($0))" } ?? "Choisir un instant")
+                    Text(study.selectedTime.map { "t = \(displayTime($0))" } ?? "Choisir un instant")
                         .font(.system(size: 11, design: .monospaced)).foregroundStyle(style.secondary)
                 }
                 Slider(value: Binding(get: { min(max(study.selectedTime ?? domain.lowerBound, domain.lowerBound), domain.upperBound) },
-                                      set: { study.selectedTime = $0 }), in: domain)
+                                      set: { selectTime($0) }), in: domain)
                     .accessibilityLabel("Instant relatif partagé par les courbes et la carte")
-                    .accessibilityValue(study.selectedTime.map(FlightUIFormat.seconds) ?? "Aucun instant sélectionné")
+                    .accessibilityValue(study.selectedTime.map(displayTime) ?? "Aucun instant sélectionné")
                     .accessibilityIdentifier("analysis.cursor")
                 HStack {
                     TextField("Secondes relatives", text: $cursorInput).textFieldStyle(.roundedBorder).frame(width: 155)
                         .accessibilityLabel("Sélectionner un instant en secondes relatives").onSubmit { selectInputTime() }
                     Button("Aller") { selectInputTime() }.controlSize(.small)
-                    Button("Effacer") { study.selectedTime = nil }.controlSize(.small).disabled(study.selectedTime == nil)
+                    Button("Effacer") { selectTime(nil) }.controlSize(.small).disabled(study.selectedTime == nil)
                     Spacer()
                 }
             }
@@ -285,7 +346,7 @@ struct FlightAnalysisView: View {
                         }
                     }
                     .chartXScale(domain: domain).chartYScale(domain: FlightStudyPresentation.valueDomain(curve))
-                    .chartXSelection(value: $study.selectedTime)
+                    .chartXSelection(value: Binding(get: { study.selectedTime }, set: selectTime))
                     .chartXAxis {
                         AxisMarks(values: .automatic(desiredCount: 5)) {
                             AxisGridLine().foregroundStyle(style.border); AxisTick(); AxisValueLabel(anchor: .topLeading)
@@ -311,7 +372,7 @@ struct FlightAnalysisView: View {
                     .foregroundStyle(curve.completeWindow == false ? style.amber : style.secondary)
                 if let time = study.selectedTime {
                     if let sample = FlightStudyPresentation.sample(at: time, in: curve) {
-                        Text("Échantillon affiché : \(FlightUIFormat.value(sample.value)) \(unit(curve.unit)) · t = \(FlightUIFormat.seconds(sample.timeSeconds)) · écart \(FlightUIFormat.seconds(abs(sample.timeSeconds - time)))")
+                        Text("Échantillon affiché : \(FlightStudyPresentation.formatted(sample, in: curve)) \(unit(curve.unit)) · t = \(FlightUIFormat.seconds(sample.timeSeconds)) · écart \(FlightUIFormat.seconds(abs(sample.timeSeconds - time)))")
                             .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                     } else {
                         Text("Aucun échantillon affiché proche de cet instant dans le même segment. Aucune valeur n’est interpolée.")
@@ -333,10 +394,10 @@ struct FlightAnalysisView: View {
                     Spacer()
                 }
                 if let time = study.selectedTime {
-                    Text("t = \(FlightUIFormat.seconds(time))").font(.system(size: 12, design: .monospaced))
+                    Text("t = \(displayTime(time))").font(.system(size: 12, design: .monospaced))
                     if log.track?.points.isEmpty == false {
                         FlightTrackMap(logs: [log], cursorPosition: position?.point,
-                                       onSelectTime: { study.selectedTime = $0 })
+                                       onSelectTime: { selectTime($0) })
                             .frame(height: 220).clipShape(RoundedRectangle(cornerRadius: 10))
                         Text(position.map { "Échantillon GPS réel · écart \(FlightUIFormat.seconds($0.timeDifference)) · \($0.source)" }
                              ?? "Aucune position réelle à moins de 2 s, dans le même segment. Aucun repère n’est interpolé.")
@@ -370,9 +431,9 @@ struct FlightAnalysisView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(messages) { message in
-                            Button { study.selectedTime = message.timestampSeconds } label: {
+                            Button { selectMessage(message) } label: {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text("\(message.level) · t = \(FlightUIFormat.seconds(message.timestampSeconds))")
+                                        Text("\(message.level) · t = \(displayTime(message.timestampSeconds))")
                                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(style.alertColor(message.level))
                                     if let motor = message.motor { MotorLabel(motor: motor, compact: true) }
                                     Text(message.text).font(.system(size: 11)).multilineTextAlignment(.leading)
@@ -408,21 +469,21 @@ struct FlightAnalysisView: View {
             DisclosureGroup("Échantillons affichés · \(series.reduce(0) { $0 + $1.points.count }) valeurs", isExpanded: $showTable) {
                 ScrollView([.horizontal, .vertical]) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        HStack { Text("Mesure").frame(width: 210, alignment: .leading); Text("Temps · s").frame(width: 100); Text("Valeur").frame(width: 115); Text("Unité").frame(width: 90); Text("Segment").frame(width: 65) }
+                        HStack { Text("Mesure").frame(width: 210, alignment: .leading); Text("Temps · s").frame(width: 118); Text("Valeur").frame(width: 115); Text("Unité").frame(width: 90); Text("Segment").frame(width: 65) }
                             .font(.system(size: 11, weight: .semibold)).padding(.vertical, 10)
                         ForEach(series) { curve in
                             ForEach(curve.points) { point in
-                                Button { study.selectedTime = point.timeSeconds } label: {
+                                Button { selectTime(point.timeSeconds) } label: {
                                     HStack {
                                         Text(FlightStudyPresentation.displayLabel(curve)).frame(width: 210, alignment: .leading)
-                                        Text(FlightUIFormat.seconds(point.timeSeconds)).frame(width: 100)
-                                        Text(FlightUIFormat.value(point.value)).frame(width: 115)
+                                        Text(curve.motor == nil ? FlightUIFormat.seconds(point.timeSeconds) : RPMFormat.seconds(point.timeSeconds)).frame(width: 118)
+                                        Text(FlightStudyPresentation.formatted(point, in: curve)).frame(width: 115)
                                         Text(unit(curve.unit)).frame(width: 90)
                                         Text("\(point.segment)").frame(width: 65)
                                     }.font(.system(size: 11)).monospacedDigit().padding(.vertical, 8)
                                         .background(study.selectedTime == point.timeSeconds ? style.raised : .clear)
                                 }.buttonStyle(.plain)
-                                    .accessibilityLabel("\(FlightStudyPresentation.displayLabel(curve)), temps \(FlightUIFormat.seconds(point.timeSeconds)), valeur \(FlightUIFormat.value(point.value)) \(unit(curve.unit)), segment \(point.segment). Sélectionner cet instant.")
+                                    .accessibilityLabel("\(FlightStudyPresentation.displayLabel(curve)), temps \(FlightUIFormat.seconds(point.timeSeconds)), valeur \(FlightStudyPresentation.formatted(point, in: curve)) \(unit(curve.unit)), segment \(point.segment). Sélectionner cet instant.")
                             }
                         }
                     }.textSelection(.enabled)
@@ -434,50 +495,193 @@ struct FlightAnalysisView: View {
         }
     }
 
+    private func displayTime(_ time: Double) -> String {
+        comparing || !study.timeline.traces.isEmpty ? RPMFormat.seconds(time) : FlightUIFormat.seconds(time)
+    }
     private func unit(_ value: String) -> String { value.isEmpty || value == "unknown" ? "unité inconnue" : value }
     private func selectEvent(_ event: PX4Event) {
         guard let time = FlightStudyPresentation.eventTime(event) else { return }
-        study.selectedTime = time
+        selectTime(time)
     }
+    private func catalogueLabel(_ field: TelemetryField) -> String {
+        let source = "\(field.topic)[\(field.instance)].\(field.field)"
+        if let channel = channels.first(where: { $0.id == field.key }) {
+            return "Régime · \(channel.label) · \(source) [tr/min]"
+        }
+        if RPMChannel.unverified(field) { return "Régime · voie non vérifiée · \(source) [tr/min]" }
+        return "\(source) [\(unit(field.unit))]"
+    }
+
+    private func changeRecipe(_ name: String) {
+        recipe = name
+        activeEvent = nil; targetTime = nil
+        if comparing {
+            motors = MotorSelection(channels: channels, saved: study.lastMotors(logID: log.id))
+            instance = motors.instance
+        } else { instance = instances.first ?? 0 }
+        load()
+    }
+
+    private func changeInstance(_ value: Int) {
+        instance = value
+        if comparing {
+            motors = MotorSelection(channels: motorChannels, saved: nil)
+            activeEvent = nil; targetTime = nil
+        }
+        load()
+    }
+
+    private func changeMotors(_ indices: Set<Int>) {
+        guard !indices.isEmpty, indices.count <= 4, indices != motors.indices else { return }
+        motors.indices = indices
+        if let activeEvent, !indices.contains(activeEvent.index) { self.activeEvent = nil }
+        // Unsubmitted text edits must not change the observed passage.
+        if let current = study.displayedRequest { setWindow(current.timeFrom, current.timeTo) }
+        load()
+    }
+
+    private func setWindow(_ lower: Double?, _ upper: Double?) {
+        func bound(_ value: Double) -> String {
+            if let integer = Int(exactly: value) { return String(integer) }
+            return String(value)
+        }
+        windowFrom = lower.map(bound) ?? ""
+        windowTo = upper.map(bound) ?? ""
+    }
+
+    private func zoom(span: Double) {
+        let range = MotorTimeline.zoom(around: study.selectedTime, domain: domain, duration: log.durationSeconds, span: span)
+        setZoomWindow(range)
+        load()
+    }
+
+    private func setZoomWindow(_ range: ClosedRange<Double>) {
+        // Relative ULog timestamps are integer microseconds. Avoid presenting
+        // the binary floating point tail after adding/subtracting the span.
+        setWindow((range.lowerBound * 1e6).rounded() / 1e6, (range.upperBound * 1e6).rounded() / 1e6)
+    }
+
     private func restoreSelection() {
         recipe = "battery"; windowFrom = ""; windowTo = ""; restorationWarning = nil
         fieldKey = extractableFields.first?.key ?? ""
         instance = instances.first ?? 0
-        guard let request = study.lastRequest(logID: log.id) else { return }
-        if let savedRecipe = request.recipe {
-            guard FlightStudyPresentation.recipeFields(savedRecipe, catalogue: fields).contains(where: { $0.instance == request.instance }) else {
+        pinned = study.selectedTime != nil; activeEvent = nil; targetTime = nil
+        let request = study.lastRequest(logID: log.id)
+        let target = study.motorTarget
+        study.motorTarget = nil
+        if let target, target.logID == log.id, channels.contains(where: { $0.id == target.channel.id }) {
+            recipe = "rpm"
+            motors = MotorSelection(channels: channels, saved: nil, target: target.channel)
+            instance = motors.instance
+            setWindow(request?.timeFrom, request?.timeTo)
+            if let time = target.time, time.isFinite {
+                targetTime = time; study.selectedTime = time; pinned = true
+                let previous = MotorTimeline.domain(request: request, duration: log.durationSeconds)
+                if !previous.contains(time) || previous.upperBound - previous.lowerBound > 120 {
+                    let range = MotorTimeline.zoom(around: time, domain: previous, duration: log.durationSeconds, span: 60)
+                    setZoomWindow(range)
+                }
+            }
+            return
+        }
+        guard let request else { return }
+        switch request.recipe {
+        case .motorRPM(let indices):
+            recipe = "rpm"
+            motors = MotorSelection(channels: channels, saved: request)
+            instance = motors.instance
+            if study.selectedTime == nil, let focus = request.focusSeconds {
+                study.selectedTime = focus
+                targetTime = focus
+                pinned = true
+            }
+            if instance != request.instance || motors.indices != Set(indices) {
+                restorationWarning = "Certaines voies mémorisées sont absentes. Vérifiez la sélection disponible."
+            }
+        case .named(let savedRecipe):
+            let available = FlightStudyPresentation.recipeFields(savedRecipe, catalogue: fields)
+            guard available.contains(where: { $0.instance == request.instance }) ||
+                    (available.isEmpty && request.instance == 0 && savedRecipe == "battery") else {
                 restorationWarning = "La mesure ou l’instance mémorisée n’est pas disponible dans ce catalogue. La sélection par défaut est affichée."; return
             }
             recipe = savedRecipe; instance = request.instance
-        } else {
+        case nil:
             guard advancedMode else { return }
             guard let field = extractableFields.first(where: { $0.topic == request.topic && $0.field == request.field && $0.instance == request.instance }) else {
                 restorationWarning = "Le champ mémorisé n’est plus extractible dans ce catalogue. La sélection par défaut est affichée."; return
             }
             recipe = "custom"; fieldKey = field.key; instance = field.instance
+        case .unsupported: return
         }
-        windowFrom = request.timeFrom.map { String($0) } ?? ""
-        windowTo = request.timeTo.map { String($0) } ?? ""
+        setWindow(request.timeFrom, request.timeTo)
     }
-    private func load() {
+
+    private func load(restoring: Bool = false) {
         do {
             let window = try FlightStudyPresentation.window(from: windowFrom, to: windowTo)
             var request = TelemetryRequest(recipe: recipe, instance: instance)
-            if recipe == "custom" {
+            if comparing {
+                guard !motors.indices.isEmpty else { study.reset(); return }
+                request = TelemetryRequest(motorIndices: Array(motors.indices), instance: instance)
+                if let time = study.selectedTime, time >= (window.0 ?? 0), time <= (window.1 ?? log.durationSeconds) {
+                    request.focusSeconds = time
+                } else { activeEvent = nil; pinned = false }
+            } else if recipe == "custom" {
                 guard let field = extractableFields.first(where: { $0.key == fieldKey }) else {
-                    inputError = "Aucun champ extractible sélectionné dans le catalogue."; return
+                    study.reset(); inputError = "Aucun champ extractible sélectionné dans le catalogue."; return
                 }
                 request.recipe = nil; request.topic = field.topic; request.field = field.field; request.instance = field.instance
             }
             request.timeFrom = window.0; request.timeTo = window.1
-            inputError = nil; study.load(logID: log.id, request: request)
-        } catch { inputError = error.localizedDescription }
+            if !restoring { restorationWarning = nil }
+            inputError = nil
+            // Opening the tab must not overwrite an incompatible or hidden advanced preference.
+            study.load(logID: log.id, request: request, persist: !restoring || (comparing && restorationWarning == nil))
+            if !study.isLoading { settleMotorCursor() }
+        } catch {
+            study.reset()
+            inputError = error.localizedDescription
+        }
     }
+
+    private func settleMotorCursor() {
+        guard comparing, study.response?.logID == log.id else { return }
+        let timeline = study.timeline
+        if let targetTime {
+            let event = timeline.events.first { $0.timeSeconds == targetTime || $0.messageSeconds == targetTime }
+            activeEvent = event
+            study.selectedTime = event.map { $0.sampleSeconds ?? $0.timeSeconds } ?? timeline.snapped(targetTime)
+            self.targetTime = nil
+        } else if study.selectedTime == nil {
+            study.selectedTime = timeline.times.first
+        } else if let activeEvent {
+            self.activeEvent = timeline.events.first {
+                $0.index == activeEvent.index && $0.kind == activeEvent.kind && $0.timeSeconds == activeEvent.timeSeconds
+            }
+        }
+    }
+
+    private func selectTime(_ time: Double?) {
+        activeEvent = nil; pinned = time != nil
+        study.selectedTime = study.timeline.traces.isEmpty ? time : time.map(study.timeline.snapped)
+    }
+
+    private func selectMessage(_ message: LogMessage) {
+        let time = message.timestampSeconds
+        guard comparing, let motor = message.motor, let event = study.timeline.events.first(where: {
+            $0.index == motor.index && $0.node == motor.node &&
+            ($0.messageSeconds == time || $0.timeSeconds == time)
+        }) else { selectTime(time); return }
+        activeEvent = event
+        pinned = true
+        study.selectedTime = event.sampleSeconds ?? event.timeSeconds
+    }
+
     private func selectInputTime() {
         guard let value = FlightStudyPresentation.number(cursorInput), domain.contains(value) else {
             inputError = "Saisissez un temps fini entre \(FlightUIFormat.seconds(domain.lowerBound)) et \(FlightUIFormat.seconds(domain.upperBound))."; return
         }
-        inputError = nil; study.selectedTime = value
+        inputError = nil; selectTime(value)
     }
     private func chooseExport(html: Bool) {
         let panel = NSSavePanel()
@@ -497,6 +701,9 @@ struct FlightAnalysisView: View {
 }
 
 enum FlightStudyPresentation {
+    static func formatted(_ point: TelemetryPoint, in curve: TelemetrySeries) -> String {
+        curve.motor == nil ? FlightUIFormat.value(point.value) : RPMFormat.value(point.value)
+    }
     static func displayLabel(_ series: TelemetrySeries) -> String {
         let labels = ["battery_status.voltage_v": "Tension de la batterie",
                       "battery_status.current_a": "Courant de la batterie",
@@ -575,6 +782,10 @@ enum FlightStudyPresentation {
     }
     static func sample(at time: Double, in series: TelemetrySeries) -> TelemetryPoint? {
         guard time.isFinite else { return nil }
+        if series.motor != nil {
+            let matches = series.points.filter { $0.timeSeconds == time }
+            return matches.count == 1 ? matches[0] : nil
+        }
         return Dictionary(grouping: series.points, by: \.segment).values.compactMap { points -> TelemetryPoint? in
             guard let first = points.first, let last = points.last,
                   time >= first.timeSeconds, time <= last.timeSeconds,

@@ -7,6 +7,8 @@ the references below. Unknown topics/fields remain catalogued with no unit.
 import math
 import re
 import numpy as np
+from motor_references import populated, rpm_index
+from rpm_telemetry import extract_rpm, ESC_REPORT
 
 MAX_POINTS = 2048
 MAX_CURVES = 4
@@ -19,6 +21,8 @@ EKF14 = 'https://github.com/PX4/PX4-Autopilot/blob/v1.14.0/msg/EstimatorStatus.m
 
 def _known_field(topic, field):
     """raw unit, output unit, scale, reference, documented sentinel policy."""
+    if rpm_index(topic, field) is not None:
+        return ('RPM', 'tr/min', 1, ESC_REPORT, None)
     if topic in ('sensor_gps', 'vehicle_gps_position'):
         units = {'lat': ('1e-7 deg', 'deg', 1e-7, GPS14),
                  'lon': ('1e-7 deg', 'deg', 1e-7, GPS14),
@@ -76,12 +80,14 @@ def _dtype(dataset, field):
 
 
 def _discrete(topic, field, dtype):
+    if rpm_index(topic, field) is not None:
+        return False
     if topic in ('sensor_gps', 'vehicle_gps_position') and field in ('lat', 'lon', 'alt', 'alt_ellipsoid'):
         return False  # integer encodings of continuous coordinates, not enum states
     return dtype.kind in 'biu'
 
 
-def catalogue(ulog):
+def catalogue(ulog, motor_links=None):
     """Enumerate actual fields/instances; no series are extracted at import."""
     result = []
     for dataset in getattr(ulog, 'data_list', []):
@@ -97,6 +103,13 @@ def catalogue(ulog):
                            'unitSource': reference, 'unitStatus': 'reference' if reference else 'unknown',
                            'sentinelPolicy': sentinel,
                            'interpolation': 'step' if _discrete(dataset.name, field, array.dtype) else 'linear'})
+            index = rpm_index(dataset.name, field)
+            if index is not None:
+                item = result[-1]
+                item['motor'] = (motor_links.channel(index) if motor_links else
+                                 dict(index=index, reason='unavailable'))
+                item['extractable'] = bool(item['extractable'] and len(dataset.data['timestamp']) == len(array)
+                                           and populated(dataset.data, index, len(array)).any())
     return sorted(result, key=lambda item: (item['topic'], item['instance'], item['field']))
 
 
@@ -196,7 +209,8 @@ def _reduce_segments(segments, budget, discrete):
 
 
 def extract_series(ulog, topic, field, instance=0, startSeconds=None,
-                   timeFrom=None, timeTo=None, budget=MAX_POINTS, gapSeconds=DEFAULT_GAP_SECONDS):
+                   timeFrom=None, timeTo=None, budget=MAX_POINTS, gapSeconds=DEFAULT_GAP_SECONDS,
+                   parameter_history=None, focusSeconds=None):
     """Extract one selected series. Window/budget/gaps are recorded in output.
 
     NaN, documented unknown sentinels, time reversals and long gaps split
@@ -205,6 +219,7 @@ def extract_series(ulog, topic, field, instance=0, startSeconds=None,
     """
     if type(budget) is not int or not 2 <= budget <= MAX_POINTS:
         raise ValueError('budget must be an integer between 2 and 2048')
+    origin_override = startSeconds
     if startSeconds is None:
         startSeconds = getattr(ulog, 'start_timestamp', 0) / 1e6
     for name, value in [('startSeconds', startSeconds), ('timeFrom', timeFrom), ('timeTo', timeTo), ('gapSeconds', gapSeconds)]:
@@ -216,6 +231,12 @@ def extract_series(ulog, topic, field, instance=0, startSeconds=None,
                     if item.name == topic and item.multi_id == instance), None)
     if dataset is None or field not in dataset.data:
         raise KeyError(f'unavailable field {topic}[{instance}].{field}')
+    if rpm_index(topic, field) is not None:
+        series = extract_rpm(ulog, [field], instance, origin_override, timeFrom, timeTo, budget,
+                             parameter_history, focusSeconds, gapSeconds)
+        if not series:
+            raise ValueError("Cette voie ESC n’est pas renseignée dans le log.")
+        return series[0]
     values = np.asarray(dataset.data[field])
     stamps = np.asarray(dataset.data.get('timestamp', []))
     if field == 'timestamp' or values.ndim != 1 or values.dtype.kind not in 'biuf':
@@ -329,18 +350,52 @@ RECIPES = {
 }
 
 
-def extract_recipe(ulog, recipe, instance=0, startSeconds=None, timeFrom=None, timeTo=None, budget=MAX_POINTS):
-    """Up to four curves, sharing a total point budget of at most 2048."""
-    if type(budget) is not int or not 2 <= budget <= MAX_POINTS:
-        raise ValueError('recipe total budget must be between 2 and 2048')
+def requested_fields(request):
+    """Reject malformed or ambiguous selections before opening the ULog."""
+    recipe = request.get('recipe')
+    if recipe is None:
+        recipe = [(request.get('topic'), request.get('field'))]
+    elif request.get('topic') is not None or request.get('field') is not None:
+        raise ValueError('Une seule sélection de télémétrie est autorisée.')
+    instance, budget = request.get('instance', 0), request.get('budget', MAX_POINTS)
+    version = request.get('seriesVersion', 1)
+    if (type(instance) is not int or not 0 <= instance <= 255 or type(version) is not int or version != 1
+            or type(budget) is not int or not 2 <= budget <= MAX_POINTS):
+        raise ValueError('Version, instance ou budget de télémétrie invalide.')
+    lower, upper = request.get('timeFrom'), request.get('timeTo')
+    for value in (lower, upper, request.get('focusSeconds')):
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+            raise ValueError('Temps de télémétrie invalide.')
+    if lower is not None and upper is not None and lower > upper:
+        raise ValueError('Fenêtre de télémétrie invalide.')
     requests = RECIPES.get(recipe) if isinstance(recipe, str) else recipe
-    if requests is None or not isinstance(requests, (list, tuple)) or len(requests) > MAX_CURVES:
+    if not isinstance(requests, (list, tuple)) or not 1 <= len(requests) <= MAX_CURVES:
         raise ValueError('unknown recipe or more than four curves requested')
     if any(not isinstance(request, (list, tuple)) or len(request) != 2 or
-           any(not isinstance(value, str) for value in request) for request in requests):
+           any(not isinstance(value, str) or not value for value in request) for request in requests):
         raise ValueError('each curve must identify a topic and field')
     if len({tuple(request) for request in requests}) != len(requests):
         raise ValueError('duplicate curves are not allowed')
+    focus = request.get('focusSeconds')
+    if focus is not None and (not isinstance(request.get('recipe'), (list, tuple)) or
+                              not all(rpm_index(topic, field) is not None for topic, field in requests) or
+                              (lower is not None and focus < lower) or (upper is not None and focus > upper)):
+        raise ValueError('Le curseur doit appartenir à la fenêtre de comparaison des moteurs.')
+    return requests
+
+
+def extract_recipe(ulog, recipe, instance=0, startSeconds=None, timeFrom=None, timeTo=None, budget=MAX_POINTS,
+                   parameter_history=None, focusSeconds=None):
+    """Up to four curves, sharing a total point budget of at most 2048."""
+    requests = requested_fields(dict(recipe=recipe, instance=instance, budget=budget, timeFrom=timeFrom,
+                                     timeTo=timeTo, focusSeconds=focusSeconds))
+    if all(rpm_index(topic, field) is not None for topic, field in requests):
+        series = extract_rpm(ulog, [field for _, field in requests], instance, startSeconds,
+                             timeFrom, timeTo, budget, parameter_history, focusSeconds)
+        missing = [f'{topic}[{instance}].{field}' for topic, field in requests
+                   if not any(item['field'] == field for item in series)]
+        return dict(schemaVersion=1, recipe='custom', instance=instance, series=series, missingFields=missing,
+                    pointBudget=budget, displayedPointCount=sum(len(item['points']) for item in series))
     available, missing = [], []
     for topic, field in requests:
         if any(item.name == topic and item.multi_id == instance and field in item.data for item in ulog.data_list):
@@ -351,7 +406,8 @@ def extract_recipe(ulog, recipe, instance=0, startSeconds=None, timeFrom=None, t
         raise ValueError('total budget cannot preserve every curve boundary')
     allocations = [budget // len(available) + (index < budget % len(available))
                    for index in range(len(available))] if available else []
-    series = [extract_series(ulog, topic, field, instance, startSeconds, timeFrom, timeTo, allocation)
+    series = [extract_series(ulog, topic, field, instance, startSeconds, timeFrom, timeTo, allocation,
+                             parameter_history=parameter_history, focusSeconds=focusSeconds)
               for (topic, field), allocation in zip(available, allocations)]
     return {'schemaVersion': 1, 'recipe': recipe if isinstance(recipe, str) else 'custom',
             'instance': instance, 'series': series, 'missingFields': missing,
