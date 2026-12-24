@@ -120,7 +120,9 @@ final class FlightStudyStore: ObservableObject {
                 response = result; isLoading = false; pendingKey = nil; task = nil
             } catch {
                 guard !Task.isCancelled, let self, token == expected else { return }
-                errorMessage = error.localizedDescription; isLoading = false; pendingKey = nil; task = nil
+                let reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                errorMessage = String(reason.trimmingPrefix("ValueError: "))
+                isLoading = false; pendingKey = nil; task = nil
             }
         }
     }

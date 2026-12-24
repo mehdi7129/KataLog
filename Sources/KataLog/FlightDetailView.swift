@@ -127,16 +127,21 @@ struct FlightDetailView: View {
         .onDisappear { study.cancel(); study.cancelExport(); session.cancel() }
     }
 
+    @ViewBuilder private var flightTitle: some View {
+        Text(session.log?.displayName ?? "Enregistrement")
+            .font(.system(size: 26, weight: .semibold)).tracking(-0.7).lineLimit(1)
+        if let log = session.log {
+            Text(log.fileName).font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(style.secondary).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
     private var header: some View {
         HStack(alignment: .center, spacing: 18) {
             VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .firstTextBaseline, spacing: 14) {
-                    Text(session.log?.displayName ?? "Enregistrement")
-                        .font(.system(size: 26, weight: .semibold)).tracking(-0.7).lineLimit(1)
-                    if let log = session.log {
-                        Text(log.fileName).font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(style.secondary).lineLimit(1)
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 14) { flightTitle }
+                    VStack(alignment: .leading, spacing: 5) { flightTitle }
                 }
                 if let log = session.log {
                     Text("\(log.clientName ?? "Sans client") · \(FlightUIFormat.date(log.date)) · \(dateOrigin(log.dateSource))")

@@ -371,6 +371,7 @@ private struct MotorPlot: View {
     let pinned: Bool
     let select: (Double, Bool) -> Void
     let jump: (MotorEvent) -> Void
+    @State private var compactAxis = true
     @Environment(\.colorScheme) private var scheme
     private var style: FlightUIStyle { FlightUIStyle(scheme) }
     private var warning: Color { Color(hex: style.dark ? 0xFFAC87 : 0xA74119) }
@@ -453,12 +454,13 @@ private struct MotorPlot: View {
             .chartXScale(domain: domain, range: .plotDimension(padding: 0))
             .chartYScale(domain: (-scale * 1.12)...(scale * 1.12))
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                AxisMarks(values: .automatic(desiredCount: compactAxis ? 4 : 6)) { value in
                     AxisGridLine().foregroundStyle(style.border)
                     if last, let time = value.as(Double.self) {
                         let anchor: UnitPoint = time == domain.lowerBound ? .topLeading :
                             time == domain.upperBound ? .topTrailing : .top
-                        AxisValueLabel(anchor: anchor) {
+                        AxisValueLabel(centered: false, anchor: anchor,
+                                       collisionResolution: .greedy(minimumSpacing: 8)) {
                             Text(RPMFormat.clock(time, fraction: domain.upperBound - domain.lowerBound < 8))
                                 .font(.system(size: 10)).monospacedDigit().foregroundStyle(style.secondary)
                         }
@@ -500,6 +502,7 @@ private struct MotorPlot: View {
                 }
             }
             .frame(height: separate ? (last ? 126 : 107) : 226)
+            .onGeometryChange(for: Bool.self) { $0.size.width < 820 } action: { compactAxis = $0 }
         }
     }
 }

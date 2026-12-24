@@ -217,13 +217,13 @@ final class AppMotorComparisonTests: XCTestCase {
         let store = FlightStudyStore { id, request in
             if request == all { return try await withCheckedThrowingContinuation { delayed = $0 } }
             attempts += 1
-            if attempts == 1 { throw AnalysisError.engine("Source absente") }
+            if attempts == 1 { throw AnalysisError.engine("ValueError: Source absente\n") }
             return self.syntheticResponse(id, request)
         }
         store.load(logID: "first", request: all)
         for _ in 0..<100 where delayed == nil { await Task.yield() }
         store.load(logID: "first", request: pair); try await settle(store)
-        XCTAssertNotNil(store.errorMessage); XCTAssertNil(store.response)
+        XCTAssertEqual(store.errorMessage, "Source absente"); XCTAssertNil(store.response)
         store.load(logID: "first", request: pair); try await settle(store)
         try XCTUnwrap(delayed).resume(returning: syntheticResponse("first", all))
         await Task.yield()
