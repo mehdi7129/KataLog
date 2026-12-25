@@ -8,9 +8,10 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**Branche de développement · 0.11.0 · build 34 · macOS 27.x · Apple Silicon · GPL-3.0-only**
+**Candidate 0.11.0 · build 35 · macOS 27.x · Apple Silicon · GPL-3.0-only**
 
-Cette branche ajoute la [comparaison des régimes moteur](#comparer-les-régimes-moteur).
+La [comparaison des régimes moteur](#comparer-les-régimes-moteur) permet de lire
+quatre régimes au même instant, y compris sur un log de plusieurs heures.
 La version publique proposée ci-dessous reste la 0.10.0.
 
 [**Télécharger le DMG 0.10.0**](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) ·
@@ -221,8 +222,8 @@ de chaque occurrence.
    réunit les voies disponibles dans cette limite. KataLog mémorise la sélection
    par log. Un raccourci ciblé ouvre en priorité le moteur demandé.
 3. Survolez le graphique pour lire les valeurs ensemble. Cliquez pour fixer
-   l’instant, utilisez **←** et **→** pour parcourir les relevés affichés, puis
-   **Échap** pour libérer le curseur. **Séparées** conserve le temps et l’échelle
+   l’instant, utilisez **←** et **→** pour parcourir les relevés enregistrés, puis
+   **Libérer** ou **Échap** pour reprendre le survol. **Séparées** conserve le temps et l’échelle
    verticale communs quand deux tracés se confondent.
 4. Utilisez **Zoom** autour du curseur, saisissez les bornes en secondes ou
    revenez à **Tout le log**. Le choix des moteurs conserve la fenêtre et
@@ -236,6 +237,14 @@ au même instant.
 | --- | ---: | ---: | ---: |
 | 12,250000 s | −120 tr/min | 0 tr/min | — |
 | 12,500000 s | −80 tr/min | 45 tr/min | 60 tr/min |
+
+**Lire les cartes.** Le grand nombre donne le régime à l’heure du curseur.
+**Min** et **Max** indiquent les valeurs extrêmes enregistrées pour ce moteur
+dans la fenêtre visible. **Échelle auto** arrondit les graduations autour de
+zéro pour toutes les courbes. Par exemple, si les mesures vont de −835 à
++912 tr/min, l’axe affiche ±920 tr/min. Ces graduations ne donnent aucune
+limite mécanique. Un régime négatif indique une rotation inverse selon la
+[définition PX4](https://docs.px4.io/v1.16/en/msg_docs/EscReport.html).
 
 Le zéro est une mesure. Le tiret signale une valeur indisponible. KataLog lit
 `esc_status[instance].esc[i].esc_rpm` avec le signe d’origine, un facteur de 1
@@ -262,11 +271,19 @@ Une série de relevés ESC consécutifs en défaut et une demande de redémarrag
 sont présentées à part. Elles ne prouvent ni une cause mécanique ni le succès
 d’un redémarrage.
 
-Le tracé partage **2 048 points au total**. La réduction privilégie les
-frontières et les extrema par segment et signale les pertes. Une nouvelle
-fenêtre relit la source vérifiée si elle n’est pas déjà en cache. Déplacer le
-curseur ne relit pas le fichier. **Exporter le relevé** conserve les points
-affichés, les instants des repères et la provenance en HTML autonome et en JSON.
+**Distinguer le tracé du relevé.** Les courbes partagent **2 048 points de
+tracé au total**. La réduction privilégie les frontières et les extrema par
+segment et signale les pertes. Le curseur utilise les relevés d’origine de
+la fenêtre, à leur heure réelle, sans interpolation ni relecture du fichier
+à chaque mouvement. Un point au curseur peut donc s’écarter du trait qui
+relie deux points conservés. **Zoom** permet de voir le détail du passage.
+
+Quand l’horloge est ambiguë ou que l’index du curseur dépasse 8 Mio,
+KataLog indique **Curseur limité au tracé**. Réduisez la fenêtre pour
+retrouver les mesures rapprochées. Une nouvelle fenêtre relit la source
+vérifiée si elle n’est pas déjà en cache. **Exporter le relevé** conserve les
+points du tracé, les instants des repères et la provenance en HTML autonome
+et en JSON. L’index du curseur reste en mémoire et ne figure dans aucun export.
 Gardez le fichier ULog pour consulter d’autres fenêtres hors cache.
 
 ### Comprendre les observations

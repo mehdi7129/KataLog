@@ -385,17 +385,21 @@ def requested_fields(request):
 
 
 def extract_recipe(ulog, recipe, instance=0, startSeconds=None, timeFrom=None, timeTo=None, budget=MAX_POINTS,
-                   parameter_history=None, focusSeconds=None):
+                   parameter_history=None, focusSeconds=None, include_motor_cursor=False):
     """Up to four curves, sharing a total point budget of at most 2048."""
     requests = requested_fields(dict(recipe=recipe, instance=instance, budget=budget, timeFrom=timeFrom,
                                      timeTo=timeTo, focusSeconds=focusSeconds))
     if all(rpm_index(topic, field) is not None for topic, field in requests):
+        cursor = {} if include_motor_cursor else None
         series = extract_rpm(ulog, [field for _, field in requests], instance, startSeconds,
-                             timeFrom, timeTo, budget, parameter_history, focusSeconds)
+                             timeFrom, timeTo, budget, parameter_history, focusSeconds, cursor=cursor)
         missing = [f'{topic}[{instance}].{field}' for topic, field in requests
                    if not any(item['field'] == field for item in series)]
-        return dict(schemaVersion=1, recipe='custom', instance=instance, series=series, missingFields=missing,
-                    pointBudget=budget, displayedPointCount=sum(len(item['points']) for item in series))
+        result = dict(schemaVersion=1, recipe='custom', instance=instance, series=series, missingFields=missing,
+                      pointBudget=budget, displayedPointCount=sum(len(item['points']) for item in series))
+        if cursor:
+            result['motorCursor'] = cursor
+        return result
     available, missing = [], []
     for topic, field in requests:
         if any(item.name == topic and item.multi_id == instance and field in item.data for item in ulog.data_list):

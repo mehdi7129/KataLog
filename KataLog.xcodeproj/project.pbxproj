@@ -60,6 +60,7 @@
 		5D12BF6935FEAD642769DDE6 /* ClientViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0599D5E86D6285A89C955827 /* ClientViews.swift */; };
 		5D14506D8BC4FE82BE58A739 /* FlightDetailSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 580DA0C78AE7B2EF804C501C /* FlightDetailSession.swift */; };
 		5DF3C224E90DD0FC0D473209 /* library_map_overview.py in Resources */ = {isa = PBXBuildFile; fileRef = 3274C95080A9FC5435598C5A /* library_map_overview.py */; };
+		5F7203B2DBA8C9A70BAB0142 /* MotorCursorIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9866F7FAD08A225DF598C48 /* MotorCursorIndex.swift */; };
 		62C17E6AE2E16CF1853BE9B5 /* MotorComparisonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37B25A7DE986BC17A1CC266 /* MotorComparisonView.swift */; };
 		63DA243174849ADBE2F827BB /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD3E883DBD573A4915EAB398 /* main.swift */; };
 		6463301D8D93236E8FB8DEF3 /* proximity_cache.py in Resources */ = {isa = PBXBuildFile; fileRef = 093578E5BD670A6BAE5A23F7 /* proximity_cache.py */; };
@@ -224,6 +225,7 @@
 		A07E65B3288F0CCC78ABC99F /* DroneAnnotationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DroneAnnotationStore.swift; sourceTree = "<group>"; };
 		A212A8CC9F08D187462D8ACB /* ReportInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportInteraction.swift; sourceTree = "<group>"; };
 		A37B25A7DE986BC17A1CC266 /* MotorComparisonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotorComparisonView.swift; sourceTree = "<group>"; };
+		A9866F7FAD08A225DF598C48 /* MotorCursorIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotorCursorIndex.swift; sourceTree = "<group>"; };
 		A9A172B8D44CC0C1F51B4646 /* Workspace06View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace06View.swift; sourceTree = "<group>"; };
 		AD541BCB131D49CF40F668A0 /* EngineRuntimeResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineRuntimeResolver.swift; sourceTree = "<group>"; };
 		B026F80BFABB5D3B2AE6107F /* ReportStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportStyle.swift; sourceTree = "<group>"; };
@@ -393,6 +395,7 @@
 				B2199BD4DC630CCF86B4C4F8 /* LibraryStorageService.swift */,
 				46D1BE9A940609E99FB3ECAA /* LibraryWriterLease.swift */,
 				49A90C24B554927A24D87CB4 /* Models.swift */,
+				A9866F7FAD08A225DF598C48 /* MotorCursorIndex.swift */,
 				DD97E87B2BA163DEF4A723FF /* MotorDiagnostics.swift */,
 				E7EE405B99CA1977F2472FB4 /* ParameterComparison.swift */,
 				B80F2C01F1D2B5D5CB596859 /* ProcessLifetime.swift */,
@@ -627,6 +630,7 @@
 				7706D666FE74BF8BB7DC6420 /* LibraryStorageService.swift in Sources */,
 				B733E9AEBC091B4723F3A709 /* LibraryWriterLease.swift in Sources */,
 				3B5A50C2502810407C46FBA6 /* Models.swift in Sources */,
+				5F7203B2DBA8C9A70BAB0142 /* MotorCursorIndex.swift in Sources */,
 				752F718481195B747D8F6EB1 /* MotorDiagnostics.swift in Sources */,
 				4B86F6CCC67DEDF0E5E9AA45 /* ParameterComparison.swift in Sources */,
 				E05CC86685E9C9432B51D1A9 /* ProcessLifetime.swift in Sources */,
@@ -877,7 +881,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;
@@ -916,7 +920,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = KataLog;
 				INFOPLIST_KEY_CFBundleIconFile = KataLog;

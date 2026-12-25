@@ -5,7 +5,7 @@
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.11.0 · build 34 · branche de développement
+## 0.11.0 · build 35 · candidate
 
 - **Courbes → Mesures → Moteurs · tr/min** compare jusqu’à quatre moteurs sur
   une échelle commune ou en vues séparées. Les raccourcis de la synthèse et
@@ -16,6 +16,11 @@ Les tags et archives déjà publiés restent immuables.
 - Les régimes signés, les vrais zéros, les voies absentes et les lacunes sont
   distingués. Le catalogue avancé affiche aussi l’unité et la référence.
   Une attribution ambiguë conserve la mesure et indique la raison.
+- Le survol et les flèches retrouvent les mesures source même sur un tracé
+  réduit. Le bouton **Libérer** réactive le survol après un clic. La réouverture
+  d’un log restaure le passage choisi et laisse la souris libre.
+- Les cartes moteur indiquent **Min** et **Max** sur la fenêtre. Le libellé
+  **Échelle auto** distingue les graduations communes des valeurs observées.
 - Les repères Torqeedo distinguent alertes horodatées, séquences de défaut
   ESC et demandes de redémarrage. L’heure du relevé reste visible séparément.
 - Les 2 048 points sont partagés entre les courbes avec réduction min/max

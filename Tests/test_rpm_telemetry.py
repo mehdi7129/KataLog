@@ -1,4 +1,5 @@
 """Invented motor channels. No aircraft, flight data or fixture paths required."""
+from base64 import b64decode
 import hashlib
 import json
 from pathlib import Path
@@ -58,6 +59,55 @@ def draw(log, *indices, **options):
 
 
 class RPMTelemetryTests(unittest.TestCase):
+    def test_cursor_keeps_every_source_tick_without_increasing_plot_budget(self):
+        n = 3089
+        columns = [((np.arange(n) * k) % 400) - 200 for k in (1, 3, 7, 17)]
+        columns[2][500:503] = [-(2**31), 0, 2**31-1]
+        stamps = np.arange(n) * 250000 + np.arange(n) % 71
+        stamps[800:] += 5000000
+        log = recording(columns, times=stamps, instance=3)
+        args = dict(timeFrom=3, timeTo=735, instance=3)
+        plotted = extract_recipe(log, recipe(0, 1, 2, 3), **args)
+        self.assertNotIn('motorCursor', plotted)
+        result = extract_recipe(log, recipe(0, 1, 2, 3), include_motor_cursor=True, **args)
+        cursor = result.pop('motorCursor')
+        self.assertEqual(plotted, result)
+        self.assertLessEqual(result['displayedPointCount'], 2048)
+        window = (stamps >= 3000000) & (stamps <= 735000000)
+        np.testing.assert_array_equal(np.frombuffer(b64decode(cursor['clock']), '<f8'), stamps[window] / 1e6)
+        for i, values in enumerate(columns):
+            data = cursor['columns'][f'esc_status[3].{field(i)}']
+            np.testing.assert_array_equal(np.frombuffer(b64decode(data['rpm']), '<i4'), values[window])
+            np.testing.assert_array_equal(np.frombuffer(b64decode(data['segments']), '<i4'),
+                                          (np.arange(n) >= 800)[window])
+
+    def test_cursor_distinguishes_absent_channels_and_clock_gaps_from_zero(self):
+        counts = np.full(30, 2)
+        counts[4:6] = 1
+        counts[20] = 0
+        log = recording([[0]*30, [-17]*30], counts=counts)
+        c = extract_recipe(log, recipe(0, 1), budget=18, include_motor_cursor=True)['motorCursor']
+        clock = np.frombuffer(b64decode(c['clock']), '<f8')
+        self.assertEqual(len(clock), 29)
+        self.assertNotIn(5, clock)
+        for i in (0, 1):
+            data = c['columns'][f'esc_status[0].{field(i)}']
+            rpm, segments = (np.frombuffer(b64decode(data[k]), '<i4') for k in ('rpm', 'segments'))
+            self.assertEqual(rpm[4], 0)
+            self.assertEqual(segments[4], -1 if i == 1 else 0)
+            self.assertEqual(segments[6], i)
+            self.assertEqual(segments[20], i+1)
+
+    def test_no_extra_index_for_full_resolution_ambiguous_clock_or_oversize(self):
+        log = recording([np.arange(90)])
+        self.assertNotIn('motorCursor', extract_recipe(log, recipe(0), include_motor_cursor=True))
+        with patch('rpm_telemetry.CURSOR_BYTE_LIMIT', 16):
+            limited = extract_recipe(log, recipe(0), budget=16, include_motor_cursor=True)
+            self.assertNotIn('motorCursor', limited)
+            self.assertEqual(limited['displayedPointCount'], 16)
+        log.data_list[0].data['timestamp'][7] = START
+        self.assertNotIn('motorCursor', extract_recipe(log, recipe(0), budget=16, include_motor_cursor=True))
+
     def test_signed_shared_clock_all_subsets_exact_no_interpolation(self):
         columns = [[-9, 0, 400, -100], [80, 20, 10, 0], [100, 90, 80, 70], [-1, 0, 2, 5]]
         log = recording(columns, times=[50000, 290001, 545223, 786001])
@@ -317,6 +367,12 @@ class RPMTelemetryTests(unittest.TestCase):
                     self.assertEqual(parse.call_count, 1)
                 self.assertEqual(response['logID'], key)
                 self.assertEqual(response['displayedPointCount'], 12)
+                reduced = dict(request, budget=6, includeMotorCursor=True)
+                with patch.object(analyzer.ULog, '__init__', autospec=True, side_effect=analyzer.ULog.__init__) as parse:
+                    indexed = analyzer.telemetry_series(key, db, reduced)
+                    self.assertEqual(parse.call_count, 1)
+                self.assertLessEqual(indexed['displayedPointCount'], 6)
+                self.assertEqual(len(b64decode(indexed['motorCursor']['clock'])), 6 * 8)
                 first, second = response['series']
                 self.assertEqual(first['motor'], fields[field(0)]['motor'])
                 if changed:
@@ -330,6 +386,8 @@ class RPMTelemetryTests(unittest.TestCase):
                     self.assertEqual(summary, connection.execute('SELECT summary FROM logs WHERE id=?', (key,)).fetchone()[0])
                 connection.close()
                 path.write_bytes(ulog(not changed))
+                with self.assertRaisesRegex(ValueError, 'absente ou modifiée'):
+                    analyzer.telemetry_series(key, db, reduced)
                 with self.assertRaisesRegex(ValueError, 'absente ou modifiée'):
                     analyzer.telemetry_series(key, db, request)
                 path.unlink()

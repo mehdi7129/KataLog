@@ -8,6 +8,11 @@ enum RPMFormat {
         return integer.formatted(.number.locale(Locale(identifier: "fr_FR"))).replacingOccurrences(of: "-", with: "−")
     }
 
+    static func extrema(_ range: ClosedRange<Double>) -> String {
+        func signed(_ rpm: Double) -> String { (rpm > 0 ? "+" : "") + value(rpm) }
+        return "Min \(signed(range.lowerBound)) · Max \(signed(range.upperBound))"
+    }
+
     static func seconds(_ value: Double) -> String {
         String(format: "%.6f", value).replacingOccurrences(of: ".", with: ",") + " s"
     }
@@ -118,7 +123,9 @@ struct MotorComparisonView: View {
     private func motorButton(_ channel: RPMChannel) -> some View {
         let ink = MotorInk(index: channel.index, dark: style.dark)
         let selected = selection.contains(channel.index)
-        let value = study.selectedTime.flatMap { timeline.trace(channel.index)?.samples[$0] }.map(RPMFormat.value) ?? "—"
+        let trace = timeline.trace(channel.index)
+        let value = study.selectedTime.flatMap { trace?.value(at: $0) }.map(RPMFormat.value) ?? "—"
+        let extrema = trace?.observed.map(RPMFormat.extrema)
         let next = motors.toggling(channel.index)
         let blocked = selection == next
         return Button {
@@ -142,6 +149,11 @@ struct MotorComparisonView: View {
                         Text(blocked ? "4 au maximum" : "Ajouter").font(.callout).foregroundStyle(style.secondary)
                     }
                 }.lineLimit(1).frame(height: 26)
+                if selected {
+                    Text(extrema ?? " ")
+                        .font(.system(size: 11)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.76)
+                        .foregroundStyle(style.secondary)
+                }
             }
             .padding(.horizontal, 13).padding(.vertical, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -149,9 +161,11 @@ struct MotorComparisonView: View {
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? ink.color.opacity(0.72) : style.border))
             .contentShape(Rectangle())
         }.buttonStyle(MotorChoiceStyle()).disabled(blocked)
-            .help(channel.label + " · " + channel.details)
+            .help([channel.label, channel.details, extrema.map { $0 + " tr/min dans la fenêtre" }]
+                .compactMap { $0 }.joined(separator: " · "))
             .accessibilityLabel(channel.label)
-            .accessibilityHint(channel.details)
+            .accessibilityHint([extrema.map { $0 + " tr/min dans la fenêtre" }, channel.details]
+                .compactMap { $0 }.joined(separator: ". "))
             .accessibilityValue(selected ? "\(value) tr/min, sélectionné" : "Ajouter")
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("analysis.rpm.motor.\(channel.index)")
@@ -164,7 +178,22 @@ struct MotorComparisonView: View {
             if let time = study.selectedTime {
                 Text(RPMFormat.seconds(time)).font(.callout).foregroundStyle(style.secondary)
             }
+            if pinned {
+                Button {
+                    pinned = false
+                    activeEvent = nil
+                    focused = true
+                } label: {
+                    Label("Libérer", systemImage: "pin.slash")
+                }
+                .buttonStyle(.plain).font(.callout).foregroundStyle(style.green)
+                .help("Instant fixé. Libérer le curseur pour reprendre le survol.")
+                .accessibilityIdentifier("analysis.rpm.unpin")
+            }
             Spacer()
+            Text("Échelle auto ±\(RPMFormat.value(timeline.scale)) tr/min")
+                .font(.callout).foregroundStyle(style.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                .help("Graduations communes adaptées à la fenêtre. Min et Max indiquent les régimes observés par moteur. Un signe négatif indique une rotation inverse.")
             Toggle("Alertes Torqeedo", isOn: $showEvents).toggleStyle(.checkbox)
                 .tint(style.green).font(.callout).accessibilityIdentifier("analysis.rpm.alerts")
         }.monospacedDigit()
@@ -187,7 +216,7 @@ struct MotorComparisonView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Régimes signés en tr/min")
         .accessibilityValue(accessibleReading)
-        .accessibilityHint("Utilisez les flèches gauche et droite pour parcourir les relevés affichés.")
+        .accessibilityHint("Utilisez les flèches gauche et droite pour parcourir les relevés enregistrés.")
         .accessibilityAdjustableAction { direction in step(direction == .increment) }
         .accessibilityIdentifier("analysis.rpm.chart")
     }
@@ -195,7 +224,7 @@ struct MotorComparisonView: View {
     private var accessibleReading: String {
         guard let time = study.selectedTime else { return "Choisir un instant" }
         return ([RPMFormat.seconds(time)] + timeline.traces.map { trace in
-            trace.name + " " + (trace.samples[time].map(RPMFormat.value) ?? "—") + " tr/min"
+            trace.name + " " + (trace.value(at: time).map(RPMFormat.value) ?? "—") + " tr/min"
         }).joined(separator: ", ")
     }
 
@@ -232,8 +261,9 @@ struct MotorComparisonView: View {
                 let name = timeline.trace(event.index)?.name ?? ""
                 Text("\(name) · \(label) à \(RPMFormat.clock(event.timeSeconds)) · \(sample)")
                     .foregroundStyle(warningColor)
-            } else if let time = study.selectedTime, !timeline.traces.contains(where: { $0.samples[time] != nil }) {
-                Text("Aucun relevé affiché à cet instant. Zoomez ou utilisez ← → pour parcourir les relevés.")
+            } else if let time = study.selectedTime, !timeline.traces.contains(where: { $0.value(at: time) != nil }) {
+                Text(timeline.limitedCursor ? "Curseur limité aux points tracés. Zoomez pour retrouver les relevés."
+                     : "Aucun relevé assez proche dans ce segment. Utilisez ← → pour atteindre un relevé.")
             } else {
                 Text(pinned ? "Instant fixé. ← → pour changer de relevé · Échap ou clic pour libérer."
                      : "Survolez pour comparer · Cliquez pour fixer l’instant · ← → pour parcourir les relevés.")
@@ -312,7 +342,8 @@ struct MotorComparisonView: View {
             Text(label + (lost ? " · pertes de segments ou de pics" : gaps ? " · couverture partielle" : ""))
                 .foregroundStyle(lost ? style.amber : style.secondary)
             Spacer()
-            Text("Régime signé en tr/min (RPM)").foregroundStyle(style.secondary)
+            Text(timeline.limitedCursor ? "Curseur limité au tracé · zoomez" : "Curseur sur les relevés source")
+                .foregroundStyle(timeline.limitedCursor ? style.amber : style.secondary)
         }.font(.system(size: 11)).monospacedDigit()
     }
 }
@@ -329,7 +360,8 @@ struct MotorTechnicalDetails: View {
         FlightPanel(padding: 16) {
             DisclosureGroup("Détails techniques et couverture") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Horloge esc_status.timestamp · échantillons réels. Un tiret indique qu’aucun relevé affiché ne correspond à l’instant choisi.")
+                    Text("Horloge esc_status.timestamp · échantillons réels. Un tiret indique une mesure indisponible. Les graduations sont communes aux moteurs. Min et Max sont les extrêmes enregistrés dans la fenêtre. Les régimes négatifs indiquent la rotation inverse.")
+                    Text("Sur un tracé réduit, un relevé source peut se trouver en dehors de la ligne qui relie les points conservés. Zoomez pour examiner le passage. Le tableau et l’export reprennent les points du tracé.")
                     Text("Les messages Torqeedo de même index, nœud et code à ±50 ms sont rapprochés un à un des occurrences binaires, dans l’ordre du log. Les séquences ESC et les demandes de redémarrage sont distinctes des alertes. Une demande ne confirme pas un redémarrage.")
                     ForEach(series) { curve in
                         Divider()
@@ -441,7 +473,7 @@ private struct MotorPlot: View {
                     RuleMark(x: .value("Instant", cursor)).foregroundStyle(style.primary.opacity(0.8))
                         .lineStyle(StrokeStyle(lineWidth: 1.25, dash: [4, 3]))
                     ForEach(traces) { trace in
-                        if let value = trace.samples[cursor] {
+                        if let value = trace.value(at: cursor) {
                             PointMark(x: .value("Instant", cursor), y: .value("tr/min", value))
                                 .symbolSize(106).foregroundStyle(style.card)
                             PointMark(x: .value("Instant", cursor), y: .value("tr/min", value))

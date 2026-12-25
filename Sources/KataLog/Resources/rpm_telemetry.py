@@ -1,4 +1,5 @@
 """Signed ESC measurements on one esc_status clock. No resampling or commands."""
+from base64 import b64encode
 from bisect import bisect_left
 from collections import defaultdict, deque
 
@@ -9,6 +10,9 @@ from motor_references import enrich_motors, populated, rpm_index
 ESC_REPORT = 'https://github.com/PX4/PX4-Autopilot/blob/v1.16.0/msg/EscReport.msg'
 # Match a text echo to at most one binary record of the same motor and code.
 ECHO_MICROSECONDS = 50_000
+# In-memory lookup only. Leave space for the plotted series, events and base64
+# expansion within the engine's 16 MiB response limit.
+CURSOR_BYTE_LIMIT = 8 * 1024 * 1024
 
 
 def _evidence(ulog, history):
@@ -198,7 +202,38 @@ def _capacities(groups, budget):
     yield from zip(groups, sizes)
 
 
-def extract_rpm(ulog, fields, instance, start, lower, upper, budget, history, focus, gap_limit=10.0):
+def _cursor_index(times, groups, window):
+    """One clock, signed RPM and segment columns, all little endian.
+
+    Omit empty ticks. Segment -1 denotes an absent channel and its payload
+    is cleared. Never expose padding as a recorded zero. The index never
+    enters the plotted series, library, preferences or exported report.
+    """
+    width = 8 + 8 * sum(len(group) for group in groups)
+    if int(window.sum()) * width > CURSOR_BYTE_LIMIT:
+        return {}
+    used = np.zeros(times.size, dtype=bool)
+    for group in groups:
+        for a, b in group[0][2]:
+            used[a:b] = True
+    rows = np.flatnonzero(used)
+    clock = times[rows]
+    if not len(rows) or not np.all(np.diff(clock) > 0):
+        return {}  # A repeated or reversed clock would make a lookup ambiguous.
+    columns = {}
+    for group in groups:
+        segments = np.full(len(rows), -1, dtype='<i4')
+        for segment, (a, b) in enumerate(group[0][2]):
+            first = int(np.searchsorted(rows, a))
+            segments[first:first + b-a] = segment
+        encoded = b64encode(segments).decode('ascii')
+        for item, values, _, _, _ in group:
+            rpm = np.where(segments >= 0, values[rows], 0).astype('<i4')
+            columns[item['key']] = dict(rpm=b64encode(rpm).decode('ascii'), segments=encoded)
+    return dict(clock=b64encode(clock.astype('<f8', copy=False)).decode('ascii'), columns=columns)
+
+
+def extract_rpm(ulog, fields, instance, start, lower, upper, budget, history, focus, gap_limit=10.0, *, cursor=None):
     datasets = [d for d in ulog.data_list if d.name == 'esc_status' and d.multi_id == instance]
     if not datasets:
         return []
@@ -318,4 +353,6 @@ def extract_rpm(ulog, fields, instance, start, lower, upper, budget, history, fo
             item.update(completeWindow=complete,
                         coverage=dict(status='absent' if not points else ('available' if complete else 'partial'),
                                       detail=detail))
+    if cursor is not None and any(s['displayedPointCount'] < s['validSampleCount'] for s in result):
+        cursor.update(_cursor_index(times, groups.values(), window))
     return result

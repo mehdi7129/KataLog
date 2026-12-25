@@ -57,6 +57,8 @@ public struct TelemetryRequest: Codable, Equatable, Sendable {
     /// Preserve this real measurement in a new reduction. Moving the cursor
     /// does not change a request in flight or cause a new extraction.
     public var focusSeconds: Double? = nil
+    // Transport only. Never set on saved preferences or export requests.
+    fileprivate var includeMotorCursor: Bool? = nil
 
     public init(recipe: String = "battery", instance: Int = 0) {
         self.recipe = .named(recipe); self.instance = instance
@@ -97,6 +99,7 @@ public struct TelemetryResponse: Codable, Sendable {
     public var pointBudget: Int
     public var displayedPointCount: Int
     public var sourceRequest: TelemetryRequest? = nil
+    public var motorCursor: MotorCursorIndex? = nil
 
     public func matches(logID: String, request: TelemetryRequest) -> Bool {
         guard request.isValid, seriesVersion == 1, self.logID == logID, series.count <= 4,
@@ -106,6 +109,7 @@ public struct TelemetryResponse: Codable, Sendable {
               series.allSatisfy({ $0.points.allSatisfy { $0.timeSeconds.isFinite && $0.value.isFinite } }) else {
             return false
         }
+        if let motorCursor, !motorCursor.matches(series, request: request) { return false }
         let indices = request.motorIndices ?? StudyRecipe.rpmIndex(topic: request.topic, field: request.field).map { [$0] }
         guard let indices else { return true }
         let keys = Set(indices.map { "esc_status[\(request.instance)].esc[\($0)].esc_rpm" })
@@ -145,10 +149,11 @@ public struct TelemetryResponse: Codable, Sendable {
         guard curves.count == indices.count else { return nil }
         if !curves.allSatisfy({ $0.validSampleCount == $0.points.count }) {
             guard indices == available, let focus = request.focusSeconds,
-                  curves.allSatisfy({ $0.points.contains(where: { $0.timeSeconds == focus }) }) else { return nil }
+                  motorCursor != nil || curves.allSatisfy({ $0.points.contains(where: { $0.timeSeconds == focus }) }) else { return nil }
         }
         var projection = self
         projection.series = curves
+        if indices != available { projection.motorCursor = nil } // All requested samples are already plotted.
         projection.missingFields = []
         projection.displayedPointCount = curves.reduce(0) { $0 + $1.points.count }
         projection.sourceRequest = sourceRequest ?? original
@@ -159,8 +164,10 @@ public struct TelemetryResponse: Codable, Sendable {
 public enum TelemetryService {
     public static func extract(logID: String, request: TelemetryRequest, database: URL, engine: URL) async throws -> TelemetryResponse {
         guard request.isValid else { throw AnalysisError.engine("Fenêtre, recette, instance ou budget de courbes invalide.") }
+        var query = request
+        if query.motorIndices != nil { query.includeMotorCursor = true }
         let data = try await AnalysisService.run(["series", "--log-id", logID, "--database", database.path], engine: engine,
-                                                 request: JSONEncoder().encode(request))
+                                                 request: JSONEncoder().encode(query))
         let result = try JSONDecoder().decode(TelemetryResponse.self, from: data)
         guard result.matches(logID: logID, request: request) else {
             throw AnalysisError.engine("Réponse de courbes incompatible ou hors budget.")

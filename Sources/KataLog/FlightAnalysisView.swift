@@ -101,7 +101,7 @@ struct FlightAnalysisView: View {
                     Text("Lecture…").font(.callout)
                     Button("Annuler") { study.cancel(showNotice: true) }.accessibilityIdentifier("analysis.loading")
                 } else {
-                    Text("4 courbes maximum · 2 048 points au total")
+                    Text(comparing ? "4 courbes maximum · 2 048 points de tracé au total" : "4 courbes maximum · 2 048 points au total")
                         .font(.system(size: 11)).foregroundStyle(style.secondary)
                 }
                 Menu {
@@ -593,7 +593,8 @@ struct FlightAnalysisView: View {
             if study.selectedTime == nil, let focus = request.focusSeconds {
                 study.selectedTime = focus
                 targetTime = focus
-                pinned = true
+                // Restore the reading without silently locking a new session.
+                pinned = false
             }
             if instance != request.instance || motors.indices != Set(indices) {
                 restorationWarning = "Certaines voies mémorisées sont absentes. Vérifiez la sélection disponible."

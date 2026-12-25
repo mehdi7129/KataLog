@@ -77,6 +77,9 @@ struct MotorTrace: Identifiable {
     let index: Int
     let series: TelemetrySeries
     let samples: [Double: Double]
+    private let clock: [Double]
+    private let column: MotorCursorIndex.Column?
+    let observed: ClosedRange<Double>?
     private let coverage: [Double: ClosedRange<Double>]
     let plot: [Point]
     let isolated: [Point]
@@ -86,10 +89,12 @@ struct MotorTrace: Identifiable {
         return "ESC \(index + 1)"
     }
 
-    init?(_ series: TelemetrySeries) {
+    init?(_ series: TelemetrySeries, cursor: MotorCursorIndex? = nil) {
         guard let index = StudyRecipe.rpmIndex(topic: series.topic, field: series.field) else { return nil }
         self.index = index
         self.series = series
+        clock = cursor?.times ?? []
+        column = cursor?.columns[series.key]
         var lookup = [Double: Double]()
         var ambiguous = Set<Double>()
         var segments = [Int: ClosedRange<Double>]()
@@ -115,46 +120,78 @@ struct MotorTrace: Identifiable {
         }
         coverage = ranges
         isolated = singles
+        if let column {
+            var low = Int32.max, high = Int32.min
+            for i in column.rpm.indices where column.segments[i] >= 0 {
+                low = min(low, column.rpm[i])
+                high = max(high, column.rpm[i])
+            }
+            observed = low <= high ? Double(low)...Double(high) : nil
+        } else if (series.omittedSegmentCount ?? 0) == 0, (series.omittedExtremaCount ?? 0) == 0,
+                  let low = points.map(\.value).min(), let high = points.map(\.value).max() {
+            observed = low...high
+        } else {
+            observed = nil
+        }
+    }
+
+    func value(at time: Double) -> Double? {
+        guard let column else { return samples[time] }
+        let i = lowerBound(time, in: clock)
+        guard i < clock.count, clock[i] == time, column.segments[i] >= 0 else { return nil }
+        return Double(column.rpm[i])
     }
 
     func covers(_ time: Double, near tick: Double) -> Bool {
-        coverage[tick]?.contains(time) == true
+        guard let column else { return coverage[tick]?.contains(time) == true }
+        let i = lowerBound(tick, in: clock)
+        guard i < clock.count, clock[i] == tick, column.segments[i] >= 0 else { return false }
+        if time == tick { return true }
+        // The nearest tick must have a neighbour in the direction of the
+        // pointer on this same run. Never snap into a gap or beyond an end.
+        let neighbour = time < tick ? i - 1 : i + 1
+        return clock.indices.contains(neighbour) && column.segments[i] == column.segments[neighbour]
     }
 }
 
-/// Built once per response. Moving the cursor only searches retained timestamps
-/// and looks up values at that exact clock tick, with no interpolation.
+private func lowerBound(_ time: Double, in times: [Double]) -> Int {
+    var a = 0, b = times.count
+    while a < b {
+        let middle = (a + b) / 2
+        if times[middle] < time { a = middle + 1 } else { b = middle }
+    }
+    return a
+}
+
+/// Built once per response. The plot uses the peak-preserving reduction.
+/// The pointer and keyboard share the source clock whenever available.
 struct MotorTimeline {
     let traces: [MotorTrace]
     let times: [Double]
     let events: [MotorEvent]
     let tolerance: Double
     let scale: Double
+    let limitedCursor: Bool
 
-    init(_ series: [TelemetrySeries]) {
-        traces = series.compactMap(MotorTrace.init)
-        times = Set(traces.flatMap { $0.samples.keys }).sorted()
+    init(_ series: [TelemetrySeries], cursor: MotorCursorIndex? = nil) {
+        traces = series.compactMap { MotorTrace($0, cursor: cursor) }
+        times = cursor?.times ?? Set(traces.flatMap { $0.samples.keys }).sorted()
+        limitedCursor = cursor == nil && traces.contains { ($0.series.validSampleCount ?? 0) > $0.plot.count }
         events = traces.flatMap { $0.series.motorEvents ?? [] }.sorted { $0.timeSeconds < $1.timeSeconds }
         tolerance = traces.compactMap { $0.series.sampleToleranceSeconds }.min() ?? 0
-        let maximum = traces.flatMap(\.plot).map { abs($0.value) }.max() ?? 0
-        let unit = max(2, pow(10.0, floor(log10(max(1, maximum)))) / 5)
+        let maximum = traces.map { trace in
+            if let range = trace.observed { return max(abs(range.lowerBound), abs(range.upperBound)) }
+            return trace.plot.map { abs($0.value) }.max() ?? 0
+        }.max() ?? 0
+        let unit = max(2, pow(10.0, floor(log10(max(1, maximum)))) / 10)
         scale = max(2, ceil(maximum / unit) * unit)
     }
 
     func trace(_ index: Int) -> MotorTrace? { traces.first { $0.index == index } }
 
-    private func lowerBound(_ time: Double) -> Int {
-        var a = 0, b = times.count
-        while a < b {
-            let middle = (a + b) / 2
-            if times[middle] < time { a = middle + 1 } else { b = middle }
-        }
-        return a
-    }
-
     func snapped(_ time: Double) -> Double {
         guard time.isFinite, !times.isEmpty else { return time }
-        let offset = lowerBound(time)
+        let offset = lowerBound(time, in: times)
         let before = times[max(0, offset - 1)]
         let after = times[min(offset, times.count - 1)]
         let closest = abs(time - before) <= abs(time - after) ? before : after
@@ -164,7 +201,7 @@ struct MotorTimeline {
 
     func step(from time: Double?, forward: Bool) -> Double? {
         guard let time, !times.isEmpty else { return forward ? times.first : times.last }
-        let index = lowerBound(time)
+        let index = lowerBound(time, in: times)
         if forward {
             let next = index < times.count && times[index] == time ? index + 1 : index
             return times[min(next, times.count - 1)]

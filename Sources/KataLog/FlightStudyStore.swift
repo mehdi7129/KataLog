@@ -6,7 +6,7 @@ import KataLogCore
 final class FlightStudyStore: ObservableObject {
     typealias Extractor = @MainActor (String, TelemetryRequest) async throws -> TelemetryResponse
     @Published private(set) var response: TelemetryResponse? {
-        didSet { timeline = MotorTimeline(response?.series ?? []) }
+        didSet { timeline = MotorTimeline(response?.series ?? [], cursor: response?.motorCursor) }
     }
     private(set) var timeline = MotorTimeline([])
     private(set) var displayedRequest: TelemetryRequest?
@@ -35,7 +35,7 @@ final class FlightStudyStore: ObservableObject {
          saveRequest: (@MainActor (String, TelemetryRequest) throws -> Void)? = nil,
          extractor: @escaping Extractor) {
         self.extractor = extractor; response = initialResponse; currentLogID = initialResponse?.logID
-        timeline = MotorTimeline(initialResponse?.series ?? [])
+        timeline = MotorTimeline(initialResponse?.series ?? [], cursor: initialResponse?.motorCursor)
         self.savedRequest = savedRequest; self.saveRequest = saveRequest
     }
     private func preferenceKey(_ logID: String) -> String { AnalysisService.parserVersion + ":" + logID }

@@ -1383,6 +1383,8 @@ def telemetry_series(log_id, database, request):
                     source_stream.seek(0)
                     ulog = ULog(source_stream, message_name_filter_list=sorted(topics))
                 if request.get('recipe') is not None:
+                    if request.get('includeMotorCursor') is True:
+                        options['include_motor_cursor'] = True
                     value = extract_recipe(ulog, request['recipe'], **options)
                 else:
                     series = extract_series(ulog, request['topic'], request['field'], **options)

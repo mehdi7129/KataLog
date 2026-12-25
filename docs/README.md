@@ -15,6 +15,7 @@ Pour installer l’app, commencer par le [README du projet](../README.md#install
 | Classer les logs par client et gérer le nettoyage | [Clients et interface](CLIENTS-BENTO.md) |
 | Identifier les drones | [Numérotation et identité](STOCK-IDENTITY.md) |
 | Relier un défaut au moteur indiqué dans le log | [Références moteur Aqua](../README.md#identifier-un-moteur-aqua) · [Exemples et cas indéterminés](RELEASE-0.10.0.md#retrouver-le-moteur-en-cause) |
+| Comparer les régimes au même instant et lire les extrema | [Courbes et curseur moteur](../README.md#comparer-les-régimes-moteur) · [Mise à jour 0.11.0](UPDATING.md#passage-à-0110) |
 | Comprendre la collecte et ses limites | [Collecte GCS](GCS-COLLECTION.md), [USB direct](USB-COLLECTION.md) |
 | Consulter les mesures de capacité | [Résultats de la 0.10.0](RELEASE-0.10.0.md#mesures-de-capacité) · [Limites de la 0.9.0](CAPACITY-2026-11-14.md) |
 | Utiliser les favoris, la comparaison, les notes et le suivi de sauvegarde | [Suivi des logs en 0.8.6](WORKFLOW-IMPROVEMENTS.md) |

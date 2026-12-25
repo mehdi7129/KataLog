@@ -117,6 +117,83 @@ final class AppMotorComparisonTests: XCTestCase {
         XCTAssertEqual(RPMFormat.value(1.5), "—")
     }
 
+    private func cursorIndex(_ times: [Double], first: [Int32], second: [Int32]) throws -> MotorCursorIndex {
+        func bytes<T>(_ values: [T]) -> String { values.withUnsafeBytes { Data($0).base64EncodedString() } }
+        let columns = [
+            series(0).key: ["rpm": bytes(first), "segments": bytes([Int32(0), 0, 0, 0, 0, 0, 1])],
+            series(3).key: ["rpm": bytes(second), "segments": bytes([Int32(0), 0, -1, 1, 1, 1, 2])]
+        ]
+        let json = try JSONSerialization.data(withJSONObject: ["clock": bytes(times), "columns": columns])
+        return try JSONDecoder().decode(MotorCursorIndex.self, from: json)
+    }
+
+    func testReducedPlotHasFullResolutionClockForHoverArrowsAndPinning() async throws {
+        let pair = TelemetryRequest(motorIndices: [0, 3])
+        var response = syntheticResponse("test", pair)
+        let clock = [1.0, 1.245002, 1.502, 1.749, 2, 2.2501, 8]
+        let first: [Int32] = [-11, 0, 0, -87, 384, 1040, -99]
+        let second: [Int32] = [-11, 126, 0, -1090, 60, 450, -99]
+        for i in 0...1 {
+            var curve = response.series[i]
+            curve.originalSampleCount = clock.count
+            curve.validSampleCount = clock.count - i
+            curve.segmentCount = 2 + i
+            curve.gapSeconds = 0.44
+            curve.points = [curve.points[0], curve.points[1]]
+            if i == 1 { curve.points.append(.init(timeSeconds: 1.749, value: -1090, segment: 1)) }
+            curve.points.append(.init(timeSeconds: 2.2501, value: i == 0 ? 1040 : 450, segment: i))
+            curve.points.append(.init(timeSeconds: 8, value: -99, segment: i+1))
+            curve.displayedPointCount = curve.points.count
+            response.series[i] = curve
+        }
+        response.displayedPointCount = 9
+        let reduced = MotorTimeline(response.series)
+        XCTAssertTrue(reduced.limitedCursor)
+        XCTAssertNil(reduced.trace(0)?.value(at: reduced.snapped(2.01)))
+        response.motorCursor = try cursorIndex(clock, first: first, second: second)
+        XCTAssertTrue(response.matches(logID: "test", request: pair))
+        var reads = 0
+        let loaded = response
+        let store = FlightStudyStore { _, _ in reads += 1; return loaded }
+        store.load(logID: "test", request: pair)
+        try await settle(store)
+        let timeline = store.timeline
+        XCTAssertEqual(timeline.times, clock)
+        XCTAssertFalse(timeline.limitedCursor)
+        XCTAssertEqual(timeline.scale, 1100)
+        XCTAssertEqual(timeline.trace(0)?.observed, -99...1040)
+        XCTAssertEqual(timeline.trace(3)?.observed, -1090...450)
+        XCTAssertEqual(RPMFormat.extrema(-57...20), "Min −57 · Max +20")
+        XCTAssertEqual(timeline.snapped(2.01), 2)
+        XCTAssertEqual(timeline.trace(0)?.value(at: 2), 384)
+        XCTAssertEqual(timeline.trace(3)?.value(at: 2), 60)
+        XCTAssertNil(timeline.trace(3)?.value(at: 1.502))
+        XCTAssertEqual(timeline.trace(0)?.value(at: 1.502), 0)
+        XCTAssertNil(timeline.trace(0)?.value(at: 1.501))
+        XCTAssertEqual(timeline.step(from: 2, forward: false), 1.749)
+        XCTAssertEqual(timeline.step(from: 1.749, forward: true), 2)
+        for time in [0.99, 2.251, 3, 7.999, 8.01] { XCTAssertEqual(timeline.snapped(time), time) }
+        for i in 0..<1000 { store.selectedTime = timeline.snapped(1.0 + Double(i)/1000) }
+        var pinned = pair; pinned.focusSeconds = 2
+        store.load(logID: "test", request: pinned)
+        XCTAssertEqual(store.timeline.trace(0)?.value(at: 2), 384)
+        XCTAssertEqual(reads, 1)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertEqual(store.response?.displayedPointCount, 9)
+
+        // The transport will not accept stale, malformed or mismatched buffers.
+        let restored = try JSONDecoder().decode(TelemetryResponse.self, from: JSONEncoder().encode(response))
+        XCTAssertTrue(restored.matches(logID: "test", request: pair))
+        var invalid = first; invalid[0] += 1
+        response.motorCursor = try cursorIndex(clock, first: invalid, second: second)
+        XCTAssertFalse(response.matches(logID: "test", request: pair))
+        var badClock = clock; badClock[3] = badClock[2]
+        XCTAssertThrowsError(try cursorIndex(badClock, first: first, second: second))
+        XCTAssertThrowsError(try cursorIndex(clock, first: [], second: second))
+        badClock[3] = .nan
+        XCTAssertThrowsError(try cursorIndex(badClock, first: first, second: second))
+    }
+
     func testZoomAndMarkerGroupsKeepExactTimesAndRestartSeparate() {
         let domain = MotorTimeline.domain(request: nil, duration: 30)
         XCTAssertEqual(MotorTimeline.zoom(around: 3, domain: domain, duration: 30, span: 10), 0...10)
