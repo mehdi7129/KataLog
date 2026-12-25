@@ -1,5 +1,27 @@
 import Foundation
 
+/// Stable ESC slot styles shared by the native graph and offline reports.
+/// Neither selection order nor the presence of a motor reference changes them.
+public struct MotorCurveStyle: Sendable {
+    public let light: UInt32
+    public let dark: UInt32
+    public let dash: [Double]
+
+    public init(index: Int) {
+        let styles: [(UInt32, UInt32, [Double])] = [
+            (0x0C7263, 0x8EDAC5, []), (0x225BAA, 0x9DBEFC, [9, 4]),
+            (0x843FB2, 0xD1ACF6, [1.5, 5]), (0x9A5C00, 0xF7CA73, [11, 4, 2, 4]),
+            (0xAB345C, 0xFF9FBB, [5, 3]), (0x066C87, 0x7AD6EB, [7, 4, 2, 4]),
+            (0x516723, 0xBDD888, [3, 5]), (0x8B482F, 0xF5B098, [14, 5])
+        ]
+        let slot = max(0, index)
+        let style = styles[slot % styles.count]
+        light = style.0
+        dark = style.1
+        dash = slot < styles.count ? style.2 : style.2 + [Double(2 + slot / styles.count), 3]
+    }
+}
+
 /// References in the selected occurrences of a shared alert, not a group identity.
 public struct MotorGroupSummary: Codable, Sendable {
     public let references: [String]
@@ -46,6 +68,8 @@ public struct MotorReference: Codable, Hashable, Sendable {
         case "duplicateID": "Identifiant partagé par plusieurs moteurs"
         case "changed": "Paramétrage modifié pendant le log"
         case "conflict": "Données moteur contradictoires"
+        case "reportedID": "esc_mot_id et références UAVCAN incohérents"
+        case "multipleInstances": "Index présent sur plusieurs instances ESC"
         case "noLink": "Index et nœud non associés dans ce log"
         case "unavailable": "Données moteur absentes de cette analyse"
         default: reference == nil ? "Données insuffisantes dans ce log" : nil
@@ -74,6 +98,39 @@ public struct MotorReference: Codable, Hashable, Sendable {
         value.code = nil
         return value
     }
+}
+
+/// One logged occurrence. A matched text echo is evidence for the binary
+/// observation. The optional sample time is a real retained esc_status row.
+public struct MotorEvent: Codable, Hashable, Sendable {
+    public let index: Int
+    public let node: Int
+    public let code: Int?
+    public let kind: String
+    public let timeSeconds: Double
+    public let source: String
+    public let sourceInstance: Int?
+    public let messageSeconds: Double?
+    public let messageSource: String?
+    public let text: String?
+    public let sampleSeconds: Double?
+    public let sampleOmitted: Bool
+
+    public var isRestart: Bool { kind == "restart" }
+    public var title: String {
+        if isRestart { return "Demande de redémarrage" }
+        let label = code.map { "Code \($0)" } ?? "Alerte"
+        return text?.lowercased().hasSuffix(" motor high current") == true ? label + " · surintensité" : label
+    }
+}
+
+public struct MotorFaultRun: Codable, Sendable {
+    public let code: Int
+    public let count: Int
+    public let firstSeconds: Double
+    public let lastSeconds: Double
+    public let constantRPM: Int?
+    public let source: String
 }
 
 public struct MotorDiagnostics: Codable, Sendable {

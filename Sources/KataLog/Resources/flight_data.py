@@ -245,7 +245,7 @@ def enrich(log, ulog, detailed=False, dictionary_path=None, track_sink=None, mot
     # Global-map alerts use exact nearby samples, even when the displayed
     # trajectory is only a preview. Parameters and topic details remain lazy.
     position_messages(log['messages'], track)
-    enrich_motors(log, ulog, detailed=detailed, parameter_history=motor_parameters)
+    motor_links = enrich_motors(log, ulog, detailed=detailed, parameter_history=motor_parameters)
     if not detailed:
         return
     log['topicDetails'] = [dict(name=d.name, instance=d.multi_id,
@@ -273,4 +273,4 @@ def enrich(log, ulog, detailed=False, dictionary_path=None, track_sink=None, mot
         translated = sum(item.get('translationStatus') == 'translated' for item in decoded['events'])
         log['coverage'].append(f"Événements binaires : {len(decoded['events'])} enregistrements conservés ; {translated} traduits avec un dictionnaire exact, {len(decoded['events']) - translated} bruts ou non traduits. Statut du dictionnaire : {decoded['dictionary']['status']}.")
     log['metadataDetails'] = export_log_metadata(ulog)
-    log['telemetryCatalogue'] = catalogue(ulog)
+    log['telemetryCatalogue'] = catalogue(ulog, motor_links)

@@ -26,6 +26,7 @@ struct MotorLabel: View {
 struct FlightMotorView: View {
     let log: FlightLog
     let showMessages: (MotorReference) -> Void
+    let showRPM: (RPMChannel, Double?) -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var expanded = false
     private var palette: Palette { Palette(dark: scheme == .dark) }
@@ -33,7 +34,8 @@ struct FlightMotorView: View {
     var body: some View {
         let groups = log.motorSummaries
         let motors = log.motorDiagnostics?.motors ?? []
-        if !groups.isEmpty || !motors.isEmpty {
+        let channels = RPMChannel.channels(in: log.telemetryCatalogue ?? [])
+        if !groups.isEmpty || !motors.isEmpty || !channels.isEmpty {
             FlightPanel(padding: 18) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 8) {
@@ -45,6 +47,24 @@ struct FlightMotorView: View {
                             Button(expanded ? "Masquer les références" : "Références du log") {
                                 expanded.toggle()
                             }.controlSize(.small).accessibilityIdentifier("flight.motors.references")
+                        }
+                    }
+                    if !channels.isEmpty {
+                        HStack(spacing: 12) {
+                            Label("Régime · tr/min", systemImage: "chart.xyaxis.line")
+                                .font(.system(size: 12, weight: .medium)).fixedSize()
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 8) {
+                                    ForEach(channels) { channel in
+                                        let multiple = channels.contains { $0.instance != channel.instance }
+                                        Button(channel.name + (multiple ? " · instance \(channel.instance)" : "")) {
+                                            showRPM(channel, nil)
+                                        }.controlSize(.small).help(channel.label + " · " + channel.details)
+                                            .accessibilityLabel("Afficher le régime · \(channel.label) · instance \(channel.instance)")
+                                            .accessibilityIdentifier("flight.rpm.\(channel.instance).\(channel.index)")
+                                    }
+                                }
+                            }.scrollIndicators(.hidden)
                         }
                     }
                     ForEach(groups) { group in
@@ -66,6 +86,12 @@ struct FlightMotorView: View {
                                 ForEach(group.faults, id: \.code) { fault in
                                     Text(faultTimes(fault, includeCode: group.faults.count > 1)).font(.system(size: 10)).monospacedDigit()
                                         .foregroundStyle(palette.secondary).help("Source du relevé · torqeedo_error")
+                                    if let channel = RPMChannel.matching(group.motor, in: channels) {
+                                        Button("Voir le régime à la première alerte") {
+                                            showRPM(channel, fault.firstSeconds)
+                                        }.controlSize(.small)
+                                            .accessibilityIdentifier("flight.rpm.alert.\(channel.index).\(fault.code)")
+                                    }
                                 }
                             }
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

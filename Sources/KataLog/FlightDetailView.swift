@@ -113,6 +113,7 @@ struct FlightDetailView: View {
         .sheet(item: $editingIdentity) { target in DroneNumberEditor(target: target, store: store.annotations) }
         .onChange(of: session.log?.id) { _, _ in
             tab = .overview; selectedMessageID = nil
+            study.motorTarget = nil; study.reset()
             resetMessageFilters()
             topicSearch = ""; parameterSearch = ""; exportError = nil
         }
@@ -126,16 +127,21 @@ struct FlightDetailView: View {
         .onDisappear { study.cancel(); study.cancelExport(); session.cancel() }
     }
 
+    @ViewBuilder private var flightTitle: some View {
+        Text(session.log?.displayName ?? "Enregistrement")
+            .font(.system(size: 26, weight: .semibold)).tracking(-0.7).lineLimit(1)
+        if let log = session.log {
+            Text(log.fileName).font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(style.secondary).lineLimit(1).truncationMode(.middle)
+        }
+    }
+
     private var header: some View {
         HStack(alignment: .center, spacing: 18) {
             VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .firstTextBaseline, spacing: 14) {
-                    Text(session.log?.displayName ?? "Enregistrement")
-                        .font(.system(size: 26, weight: .semibold)).tracking(-0.7).lineLimit(1)
-                    if let log = session.log {
-                        Text(log.fileName).font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(style.secondary).lineLimit(1)
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 14) { flightTitle }
+                    VStack(alignment: .leading, spacing: 5) { flightTitle }
                 }
                 if let log = session.log {
                     Text("\(log.clientName ?? "Sans client") · \(FlightUIFormat.date(log.date)) · \(dateOrigin(log.dateSource))")
@@ -253,11 +259,11 @@ struct FlightDetailView: View {
         let selected = log.messages.first { $0.id == selectedMessageID }
         let assessment = log.assessment
         return VStack(alignment: .leading, spacing: 18) {
-            FlightMotorView(log: log) { motor in
+            FlightMotorView(log: log, showMessages: { motor in
                 resetMessageFilters()
                 messageMotor = motor
                 tab = .messages
-            }
+            }, showRPM: { channel, time in openRPM(log, channel: channel, time: time) })
             FlightNotesPanel(log: log, store: store.annotations)
             FlightPanel {
                 HStack(alignment: .top, spacing: 28) {
@@ -303,7 +309,13 @@ struct FlightDetailView: View {
                             Text(selected.position == nil ? "Sans position associée" : "Position GPS associée")
                                 .font(.system(size: 10)).foregroundStyle(style.secondary)
                         }
-                        if let motor = selected.motor { MotorLabel(motor: motor).textSelection(.enabled) }
+                        if let motor = selected.motor {
+                            HStack {
+                                MotorLabel(motor: motor).textSelection(.enabled)
+                                Spacer()
+                                rpmShortcut(log, message: selected)
+                            }
+                        }
                         Text(selected.text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                         if let source = selected.source {
                             Text("Source : \(source == "ULog:logging_tagged" ? "message avec tag" : "message textuel")\(selected.tag.map { " · tag " + String($0) } ?? "")")
@@ -393,6 +405,25 @@ struct FlightDetailView: View {
         }
     }
 
+    private func openRPM(_ log: FlightLog, channel: RPMChannel, time: Double?) {
+        study.motorTarget = MotorTarget(logID: log.id, channel: channel, time: time)
+        tab = .curves
+    }
+
+    @ViewBuilder private func rpmShortcut(_ log: FlightLog, message: LogMessage) -> some View {
+        if let motor = message.motor,
+           let channel = RPMChannel.matching(motor, in: RPMChannel.channels(in: log.telemetryCatalogue ?? [])) {
+            Button {
+                openRPM(log, channel: channel, time: message.timestampSeconds)
+            } label: {
+                Label("Régime · \(channel.name)", systemImage: "chart.xyaxis.line")
+            }
+            .controlSize(.small).fixedSize()
+            .help("Ouvrir la courbe à l’instant de ce message")
+            .accessibilityIdentifier("flight.rpm.message.\(message.id)")
+        }
+    }
+
     private func resetMessageFilters() {
         messageSearch = ""
         messageLevel = "Tous"
@@ -462,7 +493,13 @@ struct FlightDetailView: View {
                                         .controlSize(.small).accessibilityIdentifier("flight.messageMap.\(message.id)")
                                     }
                                 }
-                                if let motor = message.motor { MotorLabel(motor: motor).textSelection(.enabled) }
+                                if let motor = message.motor {
+                                    HStack {
+                                        MotorLabel(motor: motor).textSelection(.enabled)
+                                        Spacer()
+                                        rpmShortcut(log, message: message)
+                                    }
+                                }
                                 Text(message.text).font(.system(size: 12, design: .monospaced)).lineSpacing(3)
                                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             }

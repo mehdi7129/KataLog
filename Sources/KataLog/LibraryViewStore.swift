@@ -85,8 +85,19 @@ final class LibraryViewStore: ObservableObject {
         var next = state; next.profileAxes = axes; try save(next)
     }
     func setStudy(_ request: TelemetryRequest, for logID: String) throws {
-        var next = state; var preferences = next.studyPreferences ?? [:]
-        preferences[logID] = request; next.studyPreferences = preferences; try save(next)
+        guard request.isValid else { throw AnalysisError.engine("Sélection de mesures invalide.") }
+        var next = state
+        if request.motorIndices != nil {
+            var preferences = next.motorStudies ?? [:]
+            preferences[logID] = MotorStudyPreference(request: request)
+            next.motorStudies = preferences
+        } else {
+            var preferences = next.studyPreferences ?? [:]
+            preferences[logID] = request
+            next.studyPreferences = preferences
+            next.motorStudies?[logID]?.isCurrent = false
+        }
+        try save(next)
     }
     func saveView(name: String) throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -10,6 +10,12 @@ NODE = re.compile(r'\[uavcan:([0-9]{1,3}):\]\s+Torqeedo:\s+(.+)', re.I)
 RESTART = re.compile(r'\[ActuatorEffectiveness\]\s+Rebooting motor ([0-9]{1,3}) \(address ([0-9]{1,3})\)', re.I)
 GENERIC = '[health_and_arming_checks] Preflight Fail: Motor failure detected'
 MOTOR_PARAMETER = re.compile(rb'\w+ (UAVCAN(?:[0-3]_M_ID|_EC_FUNC[1-4]))')
+RPM_FIELD = re.compile(r'esc\[(0|[1-9][0-9]{0,2})\]\.esc_rpm')
+
+
+def rpm_index(topic, field):
+    match = RPM_FIELD.fullmatch(field) if topic == 'esc_status' and isinstance(field, str) else None
+    return int(match[1]) if match and int(match[1]) < 256 else None
 
 
 def observe_parameter(history, payload):
@@ -48,6 +54,10 @@ def message_evidence(text):
 
 def needs_enrichment(log, *, detailed=False):
     """Only invalidate old caches for which replaying this ULog adds motor evidence."""
+    if detailed and 'esc_status' in log.get('topics', []) and any(
+            rpm_index(field.get('topic'), field.get('field')) is not None and 'motor' not in field
+            for field in log.get('telemetryCatalogue', []) if isinstance(field, dict)):
+        return True
     if detailed and 'motorDiagnostics' not in log and (
             'torqeedo_error' in log.get('topics', []) or
             any(f'UAVCAN{i}_M_ID' in (log.get('parameters') or {}) for i in SLOTS)):
@@ -102,12 +112,37 @@ def _column(data, key):
     return column
 
 
+def populated(data, index, count):
+    """Per-row presence. A reported zero RPM is a measurement, padding is not."""
+    if 'esc_count' in data:
+        counts = _column(data, 'esc_count')
+        if counts is None or counts.size != count:
+            return np.zeros(count, dtype=bool)
+        return counts > index
+    # Older layouts can lack esc_count. Prefer explicit per-slot evidence to
+    # a guessed array length. A permanently empty slot is not a motor at rest.
+    mask = np.zeros(count, dtype=bool)
+    for suffix in ('timestamp', 'esc_address', 'actuator_function', 'esc_mot_id'):
+        key = f'esc[{index}].{suffix}'
+        if key in data:
+            values = np.asarray(data[key])
+            if values.shape == (count,) and values.dtype.kind in 'ui':
+                mask |= values > 0
+    if not mask.any():
+        values = np.asarray(data.get(f'esc[{index}].esc_rpm', []))
+        if values.shape == (count,) and values.dtype.kind in 'iuf' and np.any(np.isfinite(values) & (values != 0)):
+            mask[:] = True
+    return mask
+
+
 class _Evidence:
     """Require the index ↔ node relationship to be unique in both directions."""
     def __init__(self, ulog, parameter_history):
         self.nodes = defaultdict(set)
         self.indices = defaultdict(set)
         self.functions = defaultdict(set)
+        self.reports = defaultdict(set)
+        self.channels = defaultdict(set)
         self.ids = {}
         self.issues = {}
         params = getattr(ulog, 'initial_parameters', {})
@@ -147,34 +182,50 @@ class _Evidence:
         self.nodes[i].add(node)
         self.indices[node].add(i)
 
-    def esc(self, data):
+    def esc(self, data, instance=0):
         # Only populated reports count. Never average a varying address or pick
         # the first instance. Also detect a node reused by an out-of-range ESC.
-        counts = _column(data, 'esc_count')
         for key in data:
-            match = re.fullmatch(r'esc\[([0-9]{1,3})\]\.esc_address', key)
+            match = re.fullmatch(r'esc\[([0-9]{1,3})\]\.(esc_address|actuator_function|esc_mot_id|esc_rpm)', key)
             if not match:
                 continue
             i = int(match[1])
-            nodes = _column(data, key)
-            if nodes is None:
+            column = np.asarray(data[key])
+            if column.ndim != 1:
                 self.issues[i] = 'conflict'
                 continue
-            valid = nodes != 0
-            if 'esc_count' in data:
-                if counts is None or counts.size != nodes.size:
-                    self.issues[i] = 'conflict'
-                    continue
-                valid &= counts > i
-            for node in np.unique(nodes[valid]):
-                self.link(i, int(node))
-            field = f'esc[{i}].actuator_function'
-            if field in data:
-                functions = _column(data, field)
-                if functions is None or functions.size != nodes.size:
-                    self.issues[i] = 'conflict'
-                else:
-                    self.functions[i].update(int(v) for v in np.unique(functions[valid]) if v)
+            if 'timestamp' in data and column.size != len(data['timestamp']):
+                self.issues[i] = 'conflict'
+                continue
+            valid = populated(data, i, column.size)
+            if not valid.any():
+                continue
+            if match[2] == 'esc_rpm':
+                self.channels[i].add(instance)
+                continue
+            active = column[valid]
+            if active.dtype.kind not in 'ui' or active.min() < 0 or active.max() > 65535:
+                self.issues[i] = 'conflict'
+                continue
+            values = {int(v) for v in np.unique(active) if v}
+            if match[2] == 'esc_address':
+                for node in values:
+                    self.link(i, node)
+            elif match[2] == 'actuator_function':
+                self.functions[i].update(values)
+            else:
+                self.reports[i].update(values)
+
+    def channel(self, index):
+        """The slot must belong to one ESC stream, even with the same CAN address."""
+        motor = self.resolve(index=index)
+        if len(self.channels[index]) > 1:
+            motor.pop('reference', None)
+            motor['reason'] = 'multipleInstances'
+        elif 'node' not in motor and 'reason' not in motor:
+            motor.pop('reference', None)
+            motor['reason'] = 'noLink'
+        return motor
 
     def resolve(self, *, index=None, node=None, **detail):
         if node is not None:
@@ -200,10 +251,17 @@ class _Evidence:
             detail['parameterValue'] = self.ids[index]
         if index in self.issues:
             return dict(detail, reason=self.issues[index])
+        # A reported ID is a consistency check, never a substitute for the
+        # recording's parameter. Zero means that this optional field is unset.
+        if self.reports[index] - {self.ids[index]} or any(
+                self.ids[index] in values for i, values in self.reports.items() if i != index):
+            return dict(detail, reason='reportedID')
+        if len(self.channels[index]) > 1:
+            return dict(detail, reason='multipleInstances')
         return dict(detail, reference=_reference(self.ids[index]))
 
 
-def enrich_motors(log, ulog, *, detailed, parameter_history=None):
+def enrich_motors(log, ulog, *, detailed, parameter_history=None, occurrences=None):
     """Keep the source messages and their classification/counts intact.
 
     The binary records describe observations, not additional text alerts.
@@ -212,13 +270,14 @@ def enrich_motors(log, ulog, *, detailed, parameter_history=None):
     records = [(m, evidence) for m in log['messages'] if (evidence := message_evidence(m.get('text')))]
     params = getattr(ulog, 'initial_parameters', {})
     if not records and not (detailed and ('torqeedo_error' in log.get('topics', []) or
+                                          'esc_status' in log.get('topics', []) or
                                           any(f'UAVCAN{i}_M_ID' in params for i in SLOTS))):
         return
     links = _Evidence(ulog, parameter_history or {})
     faults = {}
     for dataset in ulog.data_list:
         if dataset.name == 'esc_status':
-            links.esc(dataset.data)
+            links.esc(dataset.data, getattr(dataset, 'multi_id', 0))
         elif dataset.name == 'torqeedo_error':
             indices, nodes, codes, stamps = (_column(dataset.data, k)
                                              for k in ('motor_id', 'uavcan_node_id', 'err_code', 'timestamp'))
@@ -236,6 +295,10 @@ def enrich_motors(log, ulog, *, detailed, parameter_history=None):
                 if detailed and complete and codes[position]:
                     code = int(codes[position])
                     seconds = (int(stamps[position]) - int(ulog.start_timestamp)) / 1e6
+                    if occurrences is not None and seconds >= 0:
+                        occurrences.append(dict(index=i, node=node, code=code, timeSeconds=seconds,
+                                                kind='error', source='torqeedo_error',
+                                                sourceInstance=int(getattr(dataset, 'multi_id', 0))))
                     group = faults.setdefault((i, node, code), dict(count=0, firstSeconds=seconds, lastSeconds=seconds))
                     group['count'] += 1
                     group['firstSeconds'] = min(seconds, group['firstSeconds'])
@@ -247,6 +310,8 @@ def enrich_motors(log, ulog, *, detailed, parameter_history=None):
         message['motor'] = links.resolve(**record)
     if detailed:
         log['motorDiagnostics'] = {
-            'motors': [links.resolve(index=i) for i in SLOTS if f'UAVCAN{i}_M_ID' in params or i in links.nodes],
+            'motors': [links.channel(i) if i in links.channels else links.resolve(index=i)
+                       for i in SLOTS if f'UAVCAN{i}_M_ID' in params or i in links.nodes],
             'faults': [dict(motor=links.resolve(index=i, node=node), code=code, **times)
                        for (i, node, code), times in faults.items()]}
+    return links

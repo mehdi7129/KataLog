@@ -154,6 +154,8 @@ public struct LibraryViewState: Codable, Sendable {
     public var theme: String? = nil
     public var profileAxes: [String]? = nil
     public var studyPreferences: [String: TelemetryRequest]? = nil
+    /// Kept separate so a previous version can still open all named/advanced preferences.
+    public var motorStudies: [String: MotorStudyPreference]? = nil
     public var historySort: String? = nil
     public var advancedMode: Bool? = nil
     public init() {}

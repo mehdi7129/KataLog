@@ -8,7 +8,11 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**0.10.0 · build 33 · macOS 27.x · Apple Silicon · GPL-3.0-only**
+**Candidate 0.11.0 · build 35 · macOS 27.x · Apple Silicon · GPL-3.0-only**
+
+La [comparaison des régimes moteur](#comparer-les-régimes-moteur) permet de lire
+quatre régimes au même instant, y compris sur un log de plusieurs heures.
+La version publique proposée ci-dessous reste la 0.10.0.
 
 [**Télécharger le DMG 0.10.0**](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) ·
 [Mac Intel ou macOS 15/26](#installer) ·
@@ -176,7 +180,7 @@ files en pause et relie ces demandes aux fichiers vérifiés du ZIP.
 | Vue ou fonction | Ce qu’elle permet |
 | --- | --- |
 | Historique et clients | Retrouver un log, filtrer les appareils et organiser les analyses par client. |
-| Fiches de log | Lire la synthèse, les messages, les notes et les courbes batterie, GNSS et EKF. |
+| Fiches de log | Lire la synthèse, les messages, les notes et les courbes batterie, moteurs, GNSS et EKF. |
 | Moteurs Aqua | Voir quel moteur a signalé une anomalie et retrouver ses messages. |
 | Alertes | Filtrer les messages et consulter leur sens, les vérifications proposées, les limites et les sources. |
 | Carte | Voir le nom attribué au drone, suivre les trajectoires et rechercher par lieu, coordonnées ou rayon. |
@@ -208,6 +212,79 @@ Dans **Alertes**, chaque groupe affiche les références présentes dans la
 sélection et le nombre de messages qui restent sans attribution lorsque
 seule une partie a pu être identifiée. Ouvrir le groupe pour voir le détail
 de chaque occurrence.
+
+### Comparer les régimes moteur
+
+1. Dans **Historique**, ouvrez un log, puis **Courbes → Mesures → Moteurs · tr/min**.
+   Le mode avancé est facultatif. Vous pouvez aussi cliquer sur un moteur dans
+   **Synthèse → Moteurs** ou ouvrir son régime à partir d’une alerte.
+2. Cochez une à quatre voies de la même instance, même sans alerte. **Tous**
+   réunit les voies disponibles dans cette limite. KataLog mémorise la sélection
+   par log. Un raccourci ciblé ouvre en priorité le moteur demandé.
+3. Survolez le graphique pour lire les valeurs ensemble. Cliquez pour fixer
+   l’instant, utilisez **←** et **→** pour parcourir les relevés enregistrés, puis
+   **Libérer** ou **Échap** pour reprendre le survol. **Séparées** conserve le temps et l’échelle
+   verticale communs quand deux tracés se confondent.
+4. Utilisez **Zoom** autour du curseur, saisissez les bornes en secondes ou
+   revenez à **Tout le log**. Le choix des moteurs conserve la fenêtre et
+   l’instant. Le tableau, la carte, les messages et les détails techniques
+   complètent le graphique.
+
+Exemple fictif avec deux moteurs de l’instance 2, puis ajout d’un troisième
+au même instant.
+
+| Temps relatif | J10 | J13 | J11 ajouté |
+| --- | ---: | ---: | ---: |
+| 12,250000 s | −120 tr/min | 0 tr/min | — |
+| 12,500000 s | −80 tr/min | 45 tr/min | 60 tr/min |
+
+**Lire les cartes.** Le grand nombre donne le régime à l’heure du curseur.
+**Min** et **Max** indiquent les valeurs extrêmes enregistrées pour ce moteur
+dans la fenêtre visible. **Échelle auto** arrondit les graduations autour de
+zéro pour toutes les courbes. Par exemple, si les mesures vont de −835 à
++912 tr/min, l’axe affiche ±920 tr/min. Ces graduations ne donnent aucune
+limite mécanique. Un régime négatif indique une rotation inverse selon la
+[définition PX4](https://docs.px4.io/v1.16/en/msg_docs/EscReport.html).
+
+Le zéro est une mesure. Le tiret signale une valeur indisponible. KataLog lit
+`esc_status[instance].esc[i].esc_rpm` avec le signe d’origine, un facteur de 1
+et l’horloge commune `esc_status.timestamp`. L’instance du topic et l’index
+`i` de la voie sont indépendants. Le nombre de voies renseignées tient compte
+de `esc_count`. Si l’identifiant UAVCAN, la fonction, le nœud et les indications
+exploitables de `esc_mot_id` ne permettent pas une attribution sûre, la voie
+reste consultable sous son numéro ESC avec le motif de l’incertitude.
+Si une ancienne analyse hors ligne ne distingue pas les voies renseignées,
+rétablissez l’accès au fichier ULog original puis rouvrez sa fiche. KataLog
+vérifie les voies et conserve la révision précédente.
+
+Pour une horloge régulière à 4 Hz, un relevé distant de plus de 187,5 ms ne
+peut pas servir de lecture au curseur. La limite est de 75 % de la période
+médiane, plafonnée à 2 s. Une voie inactive, un temps qui recule ou un saut
+supérieur à 1,75 fois la période médiane (au plus 10 s) coupe le tracé.
+Le curseur ne franchit pas ces coupures pour chercher une valeur.
+
+Les repères **Alertes Torqeedo** affichent séparément l’heure du signalement
+et celle du relevé réel le plus proche, s’il existe. Chaque occurrence binaire
+`torqeedo_error` peut être rapprochée d’un seul message de même index, nœud
+et code à 50 ms près. Les autres messages identifiés complètent la chronologie.
+Une série de relevés ESC consécutifs en défaut et une demande de redémarrage
+sont présentées à part. Elles ne prouvent ni une cause mécanique ni le succès
+d’un redémarrage.
+
+**Distinguer le tracé du relevé.** Les courbes partagent **2 048 points de
+tracé au total**. La réduction privilégie les frontières et les extrema par
+segment et signale les pertes. Le curseur utilise les relevés d’origine de
+la fenêtre, à leur heure réelle, sans interpolation ni relecture du fichier
+à chaque mouvement. Un point au curseur peut donc s’écarter du trait qui
+relie deux points conservés. **Zoom** permet de voir le détail du passage.
+
+Quand l’horloge est ambiguë ou que l’index du curseur dépasse 8 Mio,
+KataLog indique **Curseur limité au tracé**. Réduisez la fenêtre pour
+retrouver les mesures rapprochées. Une nouvelle fenêtre relit la source
+vérifiée si elle n’est pas déjà en cache. **Exporter le relevé** conserve les
+points du tracé, les instants des repères et la provenance en HTML autonome
+et en JSON. L’index du curseur reste en mémoire et ne figure dans aucun export.
+Gardez le fichier ULog pour consulter d’autres fenêtres hors cache.
 
 ### Comprendre les observations
 

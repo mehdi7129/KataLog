@@ -221,6 +221,12 @@ public struct TelemetrySeries: Codable, Identifiable, Sendable {
     public var sentinelRejectedCount: Int? = nil
     public var completeWindow: Bool? = nil
     public var coverage: JSONValue? = nil
+    public var motor: MotorReference? = nil
+    public var sampleToleranceSeconds: Double? = nil
+    public var inactiveSampleCount: Int? = nil
+    public var motorEvents: [MotorEvent]? = nil
+    public var motorFaultRuns: [MotorFaultRun]? = nil
+    public var motorWarnings: [String]? = nil
     public var id: String { key }
 }
 
@@ -292,6 +298,7 @@ public struct TelemetryField: Codable, Identifiable, Sendable {
     public var unitStatus: String
     public var sentinelPolicy: String?
     public var interpolation: String
+    public var motor: MotorReference? = nil
     public var id: String { key }
 }
 

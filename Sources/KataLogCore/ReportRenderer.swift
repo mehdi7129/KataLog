@@ -195,7 +195,7 @@ public enum ReportRenderer {
         // tables are built on opening a detail, using this complete projection.
         let dashboardLogs: [[String: Any]] = logs.map { log in
             let assessment = (try? JSONEncoder().encode(log.assessment)).flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? [:]
-            return ["id": log.id, "droneID": log.droneID, "droneName": log.displayName,
+            var row: [String: Any] = ["id": log.id, "droneID": log.droneID, "droneName": log.displayName,
              "sourceName": log.droneName, "fileName": log.fileName, "date": log.date, "dateSource": log.dateSource,
              "status": log.status, "durationSeconds": log.durationSeconds.isFinite ? log.durationSeconds : 0,
              "flightSeconds": log.flightSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } as Any? ?? NSNull(),
@@ -212,6 +212,12 @@ public enum ReportRenderer {
                  if let motor = m.motor { value["motorLabel"] = motor.description }
                  return value
              }]
+            if let telemetry = log.telemetry, telemetry.contains(where: { $0.motor != nil }),
+               let provenance = log.metadataDetails?["telemetryReport"] {
+                row["telemetry"] = (try? JSONEncoder().encode(telemetry)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+                row["telemetryReport"] = (try? JSONEncoder().encode(provenance)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            }
+            return row
         }
         var enhancement = ""
         let manifestObject = (try? JSONEncoder().encode(manifest)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
@@ -315,12 +321,15 @@ public enum ReportRenderer {
         }
         if let telemetry = log.telemetry {
             sections.append("<details class=\"technical telemetry-detail\"><summary>Séries de mesures disponibles · \(telemetry.count)</summary><p class=\"muted\">Ces relevés peuvent être réduits. Ils restent distincts des échantillons originaux du fichier ULog ; les segments séparent les interruptions.</p>")
+            sections.append(TelemetryReport.motorComparison(telemetry, escape: h))
             for series in telemetry {
                 if isCancelled() { return "" }
                 sections.append("<details class=\"technical\"><summary>\(h(series.label)) · \(series.points.count) / \(series.originalSampleCount) points</summary><p>Unité : \(h(series.unit)). Source : \(h(series.source)).</p>\(TelemetryReport.svg(series))<div class=\"table-wrap\"><table><thead><tr><th>t (s)</th><th>Valeur</th><th>Segment</th></tr></thead><tbody>")
                 for point in series.points {
                     if isCancelled() { return "" }
-                    sections.append("<tr><td>\(number(point.timeSeconds))</td><td>\(number(point.value))</td><td>\(point.segment)</td></tr>")
+                    let time = series.motor == nil ? number(point.timeSeconds) : String(format: "%.6f", point.timeSeconds)
+                    let value = series.motor == nil ? number(point.value) : String(format: "%.0f", point.value)
+                    sections.append("<tr><td>\(time)</td><td>\(value)</td><td>\(point.segment)</td></tr>")
                 }
                 sections.append("</tbody></table></div></details>")
             }

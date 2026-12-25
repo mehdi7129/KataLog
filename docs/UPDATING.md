@@ -17,6 +17,18 @@ release une première fois par DMG : leurs builds n’activent pas le flux publi
 Ensuite les mises à jour se font depuis l’app. KataLog Preview reste une app de
 review indépendante.
 
+## Passage à 0.11.0
+
+La **0.11.0 (build 35)** conserve la cible macOS 27.x sur Apple Silicon.
+Les analyses et les choix de mesures existants restent disponibles. La
+[comparaison moteur](../README.md#comparer-les-régimes-moteur) est accessible
+dans **Historique → fiche du log → Courbes → Mesures → Moteurs · tr/min**.
+
+Pour charger les régimes d’une ancienne analyse, rendez l’ULog d’origine
+accessible puis rouvrez sa fiche. La vérification de la source et la lecture
+des mesures se font à la demande. Le curseur fonctionne ensuite en mémoire
+sur le passage chargé. Aucun réglage du drone ou du moteur ne change.
+
 ## Passage à 0.10.0
 
 La version **0.10.0 (build 33)** cible exclusivement macOS 27.x sur Apple Silicon. Sparkle vérifie les bornes de version du système avant de proposer la mise à jour. Le DMG est réservé à cette même cible. La [0.9.0](https://github.com/mehdi7129/KataLog/releases/tag/v0.9.0) reste disponible pour macOS 15, macOS 26 et les Mac Intel.
