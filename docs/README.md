@@ -1,7 +1,7 @@
 # Documentation de KataLog
 
 Télécharger la [dernière version stable](https://github.com/mehdi7129/KataLog/releases/latest).
-KataLog **0.10.0 (build 33)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
+KataLog **0.11.0 (build 35)** requiert un Mac **Apple Silicon** sous **macOS 27.x**. Il contient son moteur Python et utilise le flux de mise à jour
 stable ARM. Les détails par version figurent dans le [changelog](../CHANGELOG.md).
 Pour installer l’app, commencer par le [README du projet](../README.md#installer).
 
@@ -17,7 +17,7 @@ Pour installer l’app, commencer par le [README du projet](../README.md#install
 | Relier un défaut au moteur indiqué dans le log | [Références moteur Aqua](../README.md#identifier-un-moteur-aqua) · [Exemples et cas indéterminés](RELEASE-0.10.0.md#retrouver-le-moteur-en-cause) |
 | Comparer les régimes au même instant et lire les extrema | [Courbes et curseur moteur](../README.md#comparer-les-régimes-moteur) · [Mise à jour 0.11.0](UPDATING.md#passage-à-0110) |
 | Comprendre la collecte et ses limites | [Collecte GCS](GCS-COLLECTION.md), [USB direct](USB-COLLECTION.md) |
-| Consulter les mesures de capacité | [Résultats de la 0.10.0](RELEASE-0.10.0.md#mesures-de-capacité) · [Limites de la 0.9.0](CAPACITY-2026-11-14.md) |
+| Consulter les mesures de capacité | [Résultats de la 0.11.0](RELEASE-0.11.0.md#mesures-de-capacité) · [Résultats de la 0.10.0](RELEASE-0.10.0.md#mesures-de-capacité) · [Limites de la 0.9.0](CAPACITY-2026-11-14.md) |
 | Utiliser les favoris, la comparaison, les notes et le suivi de sauvegarde | [Suivi des logs en 0.8.6](WORKFLOW-IMPROVEMENTS.md) |
 | Produire un diagnostic local | [Diagnostic](DIAGNOSTICS.md) |
 | Comprendre les données importées, les détails et les rapports | [Contrat d’import](IMPORT-CONTRACT.md) |
@@ -244,12 +244,12 @@ interrompus ou en échec.
 la collecte sur le Mac. La GCS peut terminer un transfert déjà lancé. Le délai
 initial de 300 à 3 600 secondes peut être prolongé si la copie progresse.
 
-Dans la 0.10.0, **Vider la file** apparaît dans **Progression globale** quand
+**Vider la file** apparaît dans **Progression globale** quand
 il reste des demandes à retirer. Une fois les opérations locales terminées,
 confirmer pour retirer les demandes en attente, arrêtées ou en échec de tous
 les drones. Les copies complètes et partielles restent sur le Mac.
 
-Si un log est encore en cours d’écriture, la 0.10.0 vérifie à nouveau sa taille
+Si un log est encore en cours d’écriture, KataLog vérifie à nouveau sa taille
 après 15 secondes et conserve la même demande. Si la GCS interrompt une longue
 copie, voir le [téléchargement direct avec reprise](GCS-COLLECTION.md#téléchargement-direct-des-logs-px4).
 Ce mode exige un drone compatible, désarmé et accessible depuis un réseau local
@@ -306,8 +306,8 @@ reconnu comme le même drone physique.
 La [contribution](../CONTRIBUTING.md) décrit l’environnement, les tests et les
 builds locaux. La [direction visuelle](../DESIGN.md) décrit les conventions de l’interface.
 
-La [recette 0.10.0](RELEASE-0.10.0.md) détaille la qualification sur macOS 27.
-La [recette 0.9.0](RELEASE-0.9.0.md) consigne la qualification de la génération précédente,
+La [recette 0.11.0](RELEASE-0.11.0.md) détaille la qualification sur macOS 27.
+La [recette 0.9.0](RELEASE-0.9.0.md) conserve la qualification historique,
 les quatre hôtes natifs ARM/Intel et les limites de ces contrôles. Les
 [mesures de capacité du 14 novembre 2026](CAPACITY-2026-11-14.md) conservent
 les résultats bruts, y compris les budgets non atteints ; elles ne garantissent
@@ -331,6 +331,7 @@ remplacent pas l’état de la
 
 | Étape | Documents |
 | --- | --- |
+| 0.11.0 | [Téléchargement](https://github.com/mehdi7129/KataLog/releases/tag/v0.11.0), [qualification](RELEASE-0.11.0.md), [comparaison des régimes](../README.md#comparer-les-régimes-moteur), [mise à jour](UPDATING.md#passage-à-0110) |
 | 0.10.0 | [Téléchargement](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0), [qualification](RELEASE-0.10.0.md), [moteurs Aqua](../README.md#identifier-un-moteur-aqua), [mise à jour](UPDATING.md#passage-à-0100) |
 | 0.9.0 | [Qualification](RELEASE-0.9.0.md), [capacité et limites](CAPACITY-2026-11-14.md), [plan et double vérification](PLAN-USB-INTEL-RELEASE.md), [USB](USB-COLLECTION.md) |
 | 0.8.8 | [Release](RELEASE-0.8.8.md), [clarté des explications](../research/alerts/CLARITY-20261015.md) |

@@ -1,5 +1,18 @@
 # Publication publique et confidentialité
 
+## Distribution 0.11.0
+
+La [0.11.0, build 35](https://github.com/mehdi7129/KataLog/releases/tag/v0.11.0), publiée le **25 décembre 2026**, cible
+les Mac Apple Silicon sous macOS 27.x. Son [tag annoté](https://github.com/mehdi7129/KataLog/tree/v0.11.0)
+pointe sur [`4a1be2f`](https://github.com/mehdi7129/KataLog/commit/4a1be2f2e51033b93fcd30510de842cfc1a48ea8). Les [contrôles des archives](RELEASE-0.11.0.md#archives-publiées)
+relient le manifeste initial à l’application signée et aux deux distributions
+testées sur macOS. Les cinq fichiers téléchargés sans authentification
+correspondent aux octets vérifiés avant publication.
+
+Les exemples du guide et des tests publics utilisent des données synthétiques.
+Les journaux de terrain, les captures d’écran de validation et les bibliothèques
+de test locales restent privés.
+
 ## Distribution 0.10.0
 
 La [version 0.10.0 (build 33)](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) est publiée le **18 décembre 2026** pour les

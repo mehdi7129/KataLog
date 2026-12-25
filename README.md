@@ -8,28 +8,27 @@ KataLog réunit les fichiers ULog de vos drones et AquaDrones dans une biblioth�
 locale. Importez un dossier, récupérez les logs depuis une GCS Drotek ou branchez
 un contrôleur PX4 en USB, puis consultez les vols, messages, trajectoires et rapports.
 
-**Candidate 0.11.0 · build 35 · macOS 27.x · Apple Silicon · GPL-3.0-only**
+**Version stable 0.11.0 · build 35 · macOS 27.x · Apple Silicon · GPL-3.0-only**
 
 La [comparaison des régimes moteur](#comparer-les-régimes-moteur) permet de lire
 quatre régimes au même instant, y compris sur un log de plusieurs heures.
-La version publique proposée ci-dessous reste la 0.10.0.
 
-[**Télécharger le DMG 0.10.0**](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) ·
+[**Télécharger le DMG 0.11.0**](https://github.com/mehdi7129/KataLog/releases/download/v0.11.0/KataLog-0.11.0-macOS-arm64.dmg) ·
 [Mac Intel ou macOS 15/26](#installer) ·
 [Guide utilisateur](docs/README.md) · [Nouveautés](CHANGELOG.md) ·
 [Contribuer](CONTRIBUTING.md)
 
-## Nouveautés de la 0.10.0
+## Nouveautés de la 0.11.0
 
-- **[Moteurs Aqua](#identifier-un-moteur-aqua)**. Dans la synthèse du vol, repérez le moteur concerné, par exemple **E02**, puis ouvrez ses messages. KataLog indique quand le log ne permet pas de l’identifier.
-- **[Collecte GCS](#reprendre-un-grand-log)**. Reprenez un grand log, attendez la fin de son écriture ou [videz la file](#vider-la-file-de-téléchargement) en conservant les copies vérifiées.
-- **[Alias et horaires](#retrouver-un-log-dans-le-finder)**. Retrouvez le nom du drone sur la carte et dans le nom des nouvelles copies, avec l’heure du vol lorsqu’elle est connue.
+- **[Comparer les régimes](#comparer-les-régimes-moteur)**. Dans **Courbes → Mesures → Moteurs · tr/min**, choisissez jusqu’à quatre moteurs. Superposez les courbes ou séparez-les en gardant la même échelle.
+- **Lire un passage**. Survolez le tracé pour retrouver les mesures signées, même sur le log entier. Cliquez pour fixer l’instant et changez la sélection. Les flèches parcourent les relevés. **Libérer** réactive le survol.
+- **Situer une alerte**. Cliquez sur un repère Torqeedo pour distinguer l’heure du signalement et celle de la mesure. Consultez le minimum et le maximum de chaque moteur dans la fenêtre.
 
 ## Installer
 
 | Version | Mac compatible | Disponibilité |
 | --- | --- | --- |
-| 0.10.0 · build 33 | Apple Silicon sous macOS 27.x | [DMG arm64](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/KataLog-0.10.0-macOS-arm64.dmg) · [Notes de version](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) |
+| 0.11.0 · build 35 | Apple Silicon sous macOS 27.x | [DMG arm64](https://github.com/mehdi7129/KataLog/releases/download/v0.11.0/KataLog-0.11.0-macOS-arm64.dmg) · [Notes de version](https://github.com/mehdi7129/KataLog/releases/tag/v0.11.0) |
 | 0.9.0 · build 28 | Apple Silicon sous macOS 15 ou 26 | [DMG arm64](https://github.com/mehdi7129/KataLog/releases/download/v0.9.0/KataLog-0.9.0-macOS-arm64.dmg) |
 | 0.9.0 · build 28 | Intel sous macOS 15 ou 26 | [DMG x86_64](https://github.com/mehdi7129/KataLog/releases/download/v0.9.0/KataLog-0.9.0-macOS-x86_64.dmg) |
 
@@ -43,8 +42,8 @@ Developer ID et notarisées par Apple. Le moteur Python est inclus.
 La première ouverture crée une bibliothèque vide. Remplacer l’app lors d’une mise
 à jour conserve les analyses, clients, notes, favoris et réglages existants.
 
-[Contrôles de la version 0.10.0](docs/RELEASE-0.10.0.md) ·
-[Empreintes SHA-256](https://github.com/mehdi7129/KataLog/releases/download/v0.10.0/SHA256SUMS.txt) ·
+[Contrôles de la version 0.11.0](docs/RELEASE-0.11.0.md) ·
+[Empreintes SHA-256](https://github.com/mehdi7129/KataLog/releases/download/v0.11.0/SHA256SUMS.txt) ·
 [Toutes les versions](https://github.com/mehdi7129/KataLog/releases)
 
 ## Récupérer les logs

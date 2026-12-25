@@ -19,7 +19,8 @@ review indépendante.
 
 ## Passage à 0.11.0
 
-La **0.11.0 (build 35)** conserve la cible macOS 27.x sur Apple Silicon.
+La [0.11.0 (build 35)](https://github.com/mehdi7129/KataLog/releases/tag/v0.11.0) conserve la cible macOS 27.x sur Apple Silicon.
+[Consulter les contrôles de cette version](RELEASE-0.11.0.md).
 Les analyses et les choix de mesures existants restent disponibles. La
 [comparaison moteur](../README.md#comparer-les-régimes-moteur) est accessible
 dans **Historique → fiche du log → Courbes → Mesures → Moteurs · tr/min**.
@@ -299,10 +300,10 @@ Le [flux Intel historique](https://raw.githubusercontent.com/mehdi7129/KataLog/m
 reste sur la version 0.9.0. Un éventuel flux de staging doit être créé et vérifié
 séparément avant activation.
 
-Configurer un build de staging :
+### Configurer un build de staging
 
 ```bash
-KATALOG_VERSION=0.10.0 KATALOG_BUILD_NUMBER=33 \
+KATALOG_VERSION=0.11.0 KATALOG_BUILD_NUMBER=35 \
 KATALOG_UPDATE_CHANNEL=staging \
 KATALOG_UPDATE_FEED_URL=https://updates.example.org/updates/staging/appcast.xml \
 KATALOG_UPDATE_PUBLIC_KEY='<cle-publique-base64>' \
@@ -312,15 +313,15 @@ bash tools/build-app.sh
 `updates.example.org` est un exemple, pas un serveur KataLog. Fournissez un vrai
 endpoint et une clé validée avant de construire un build activé.
 
-Pour relire un brouillon, une archive ZIP existante suffit :
+### Préparer un brouillon avec une archive ZIP existante
 
 ```bash
 python3 tools/update-feed.py prepare \
-  --archive dist/KataLog-0.10.0-macOS-arm64.zip \
-  --archive-url https://updates.example.org/KataLog-0.10.0-macOS-arm64.zip \
+  --archive dist/KataLog-0.11.0-macOS-arm64.zip \
+  --archive-url https://updates.example.org/KataLog-0.11.0-macOS-arm64.zip \
   --output /private/tmp/katalog-update-draft \
   --release-notes /private/tmp/katalog-release-notes.txt \
-  --channel staging --architecture arm64 --previous-build 28 --draft
+  --channel staging --architecture arm64 --previous-build 33 --draft
 ```
 
 Le brouillon est nommé `appcast.draft.xml` et reste non signé. Pour préparer un
@@ -332,7 +333,9 @@ publique et le même canal. Une seed exportée par Sparkle peut être fournie av
 `--ed-key-file` ; sa clé publique est vérifiée avant signature.
 
 Adapter `--previous-build` au dernier build vérifié du canal réellement utilisé.
-Le passage de 0.9.0 à 0.10.0 sur ARM correspond à **28 → 33**.
+Sur le canal stable Apple Silicon, la 0.11.0 succède à la 0.10.0 (**33 → 35**).
+Le build 34 était réservé aux essais locaux. Le flux stable précédent
+est passé de la 0.9.0 à la 0.10.0 (**28 → 33**).
 La transition historique de 0.8.5 était **22 → 24** :
 le build 23 de 0.8.4 n’a pas été servi. L’exemple de staging ne prouve pas
 l’existence d’un serveur de staging ni une mise à jour installée.
