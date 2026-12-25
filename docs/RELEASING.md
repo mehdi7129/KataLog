@@ -1,10 +1,11 @@
 # Distribution macOS hors App Store
 
-La [version 0.10.0, build 33](https://github.com/mehdi7129/KataLog/releases/tag/v0.10.0) a été publiée le **18 décembre 2026**
+La [version 0.11.0, build 35](https://github.com/mehdi7129/KataLog/releases/tag/v0.11.0) a été publiée le **25 décembre 2026**
 pour **macOS 27.x sur Apple Silicon (arm64)**. Le moteur Python est embarqué.
-La [recette de distribution](RELEASE-0.10.0.md#archives-publiées) relie le tag,
+La [recette de distribution](RELEASE-0.11.0.md#archives-publiées) relie le tag,
 les archives et les attestations GitHub. Le flux Sparkle des Mac Apple Silicon
 est `updates/stable/appcast.xml`. Le flux Intel conserve le build 28.
+La [recette 0.10.0](RELEASE-0.10.0.md) décrit le build 33, son prédécesseur sur ARM.
 
 La version **0.9.0, build 28** est publiée le **14 novembre 2026**, après
 **0.8.8, build 27**. Sa [recette](RELEASE-0.9.0.md) consigne les binaires natifs
@@ -223,10 +224,10 @@ Si une des deux machines manque ou si les contrôles doivent être rejoués,
 relancer les deux tests ensemble. Les reçus de tentatives différentes ne
 peuvent pas être combinés.
 
-Vérifier le fichier XML définitif avec `python3 tools/update-feed.py verify-platform --feed "$FEED_LOCAL" --build 33`. L’entrée du build 33 doit fixer `hardwareRequirements=arm64`, `minimumSystemVersion=27.0` et `maximumSystemVersion=28a0`. Le comparateur de Sparkle 2.10.0 classe cette borne juste avant la version numérique 28 et au-dessus des versions numériques 27.x. Une modification de l’XML impose de signer et vérifier à nouveau le flux.
+Vérifier le fichier XML définitif avec `python3 tools/update-feed.py verify-platform --feed "$FEED_LOCAL" --build 35`. L’entrée du build 35 doit fixer `hardwareRequirements=arm64`, `minimumSystemVersion=27.0` et `maximumSystemVersion=28a0`. Le comparateur de Sparkle 2.10.0 classe cette borne juste avant la version numérique 28 et au-dessus des versions numériques 27.x. Une modification de l’XML impose de signer et vérifier à nouveau le flux.
 
-Essayer la mise à jour Sparkle réelle depuis une copie arm64 de 0.9.0 build
-28 dans une session de test avec une bibliothèque synthétique. Servir le feed
+Essayer la mise à jour Sparkle réelle depuis des copies arm64 des versions
+0.9.0 (build 28) et 0.10.0 (build 33), avec des bibliothèques synthétiques isolées. Servir le feed
 signé de recette et le ZIP exact de promotion. Consigner le SHA du ZIP reçu,
 le build après relance, les jobs, clients, annotations et SHA des ULogs relus.
 

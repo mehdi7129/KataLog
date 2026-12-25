@@ -5,7 +5,10 @@
 Les sections antérieures conservent l’état de leur version au moment de sa livraison.
 Les tags et archives déjà publiés restent immuables.
 
-## 0.11.0 · build 35 · candidate
+## 0.11.0 · build 35 · 2026-12-25
+
+[Release GitHub](https://github.com/mehdi7129/KataLog/releases/tag/v0.11.0) · [Télécharger le DMG Apple Silicon](https://github.com/mehdi7129/KataLog/releases/download/v0.11.0/KataLog-0.11.0-macOS-arm64.dmg) ·
+[Compatibilité, installation et vérifications](docs/RELEASE-0.11.0.md)
 
 - **Courbes → Mesures → Moteurs · tr/min** compare jusqu’à quatre moteurs sur
   une échelle commune ou en vues séparées. Les raccourcis de la synthèse et

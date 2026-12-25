@@ -1,6 +1,6 @@
 # Contrat d’import et de lecture
 
-Génération **0.10.0**, parseur **1.4.1**, enveloppe JSON
+Génération **0.11.0**, parseur **1.4.1**, enveloppe JSON
 **`schemaVersion: 1`**, projection SQLite **8**. Les propriétés optionnelles
 permettent de conserver les anciens résumés ; une version de parseur ne se
 confond pas avec une version d’app ou de base.
@@ -118,6 +118,15 @@ sont demandées à la source vérifiée, bornées pour l’affichage et accompag
 leurs unités disponibles. Une unité ou une mesure manquante n’est pas déduite
 arbitrairement du nom d’un champ. Paramètres, topics, champs personnalisés et
 événements PX4 spécialisés sont accessibles en mode avancé.
+
+La [comparaison des régimes](../README.md#comparer-les-régimes-moteur)
+réunit une à quatre voies d’une seule instance de `esc_status`. Le tracé et
+les exports partagent une limite de 2 048 points par requête. Quand le tracé
+est réduit, un index temporaire peut conserver l’horloge et les régimes de
+la fenêtre. Il permet de lire au curseur les mesures signées des voies
+actives, sans interpolation. KataLog conserve cet index en mémoire pendant la consultation. Il est absent
+des analyses enregistrées, des préférences et des exports. Le graphique indique quand
+la lecture est limitée aux points tracés.
 
 Les événements PX4 peuvent être décodés lorsqu’un dictionnaire compatible avec
 le firmware est disponible et vérifié. Sans correspondance exacte, les données
